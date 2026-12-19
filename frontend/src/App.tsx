@@ -9,6 +9,7 @@ import {
   AdminHome,
   AdminLayout,
   AdminLicensesPage,
+  AdminPoliciesPage,
   AdminUsersPage,
   GuardianHome,
   GuardianLayout,
@@ -87,6 +88,7 @@ export function App() {
           <Route index element={<AdminHome />} />
           <Route path="users" element={<AdminUsersPage />} />
           <Route path="licenses" element={<AdminLicensesPage />} />
+          <Route path="policies" element={<AdminPoliciesPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
         <Route path="/app" element={<Navigate to="/" replace />} />

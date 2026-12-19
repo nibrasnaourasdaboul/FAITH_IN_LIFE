@@ -31,10 +31,14 @@ def _client_ip(request: Request) -> str | None:
 @router.post("/register", response_model=MessageResponse, status_code=201)
 async def register(payload: RegisterRequest, session: AsyncSession = Depends(get_db)) -> MessageResponse:
     try:
-        await identity.register_user(session, payload)
+        result = await identity.register_user(session, payload)
     except AppError as exc:
         raise _http(exc) from exc
-    return MessageResponse(message="Check your email for the 6-digit verification code.", code="verification_sent")
+    return MessageResponse(
+        message="Check your email for the 6-digit verification code.",
+        code="verification_sent",
+        dev_otp=result.get("dev_otp"),
+    )
 
 
 # يطابق رمز التحقق ويفتح الجلسة بعد تأكيد البريد.
@@ -57,10 +61,14 @@ async def verify_email(payload: OtpRequest, request: Request, session: AsyncSess
 async def resend(payload: ResendOtpRequest, session: AsyncSession = Depends(get_db)) -> MessageResponse:
     purpose = payload.purpose if payload.purpose in {"verify", "reset"} else "verify"
     try:
-        await identity.resend_otp(session, payload.email, purpose)
+        dev_otp = await identity.resend_otp(session, payload.email, purpose)
     except AppError as exc:
         raise _http(exc) from exc
-    return MessageResponse(message="If the account can receive a code, it has been sent.", code="otp_sent")
+    return MessageResponse(
+        message="If the account can receive a code, it has been sent.",
+        code="otp_sent",
+        dev_otp=dev_otp,
+    )
 
 
 # يتحقق من البريد وكلمة المرور ثم يفتح الجلسة.
@@ -99,10 +107,14 @@ async def logout(payload: LogoutRequest, session: AsyncSession = Depends(get_db)
 @router.post("/forgot-password", response_model=MessageResponse)
 async def forgot(payload: ForgotPasswordRequest, session: AsyncSession = Depends(get_db)) -> MessageResponse:
     try:
-        await identity.forgot_password(session, payload.email)
+        dev_otp = await identity.forgot_password(session, payload.email)
     except AppError as exc:
         raise _http(exc) from exc
-    return MessageResponse(message="If an account exists, a reset code is on its way.", code="reset_sent")
+    return MessageResponse(
+        message="If an account exists, a reset code is on its way.",
+        code="reset_sent",
+        dev_otp=dev_otp,
+    )
 
 
 # يستبدل كلمة المرور بعد التحقق من الرمز.

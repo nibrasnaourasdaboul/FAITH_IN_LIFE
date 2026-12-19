@@ -1,4 +1,4 @@
-"""Generate SQLAlchemy models from FAITH in LIFE Diagrams/ERD ER Diagram/FAITH_in_LIFE_ERD.dbml.
+"""Generate SQLAlchemy models from final FAITH_in_LIFE_grouped.dbml.
 
 Run from the repository root:
     python backend/scripts/generate_models.py
@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DBML = ROOT / "FAITH in LIFE Diagrams/ERD ER Diagram/FAITH_in_LIFE_ERD.dbml"
+DBML = ROOT / "final FAITH_in_LIFE_grouped.dbml"
 OUT = ROOT / "backend" / "app" / "models" / "entities.py"
 
 RESERVED = {"user", "references", "session", "order", "group"}
@@ -189,6 +189,8 @@ def sa_type(col: dict) -> str:
     if kind == "float":
         return "Float"
     name = col["name"]
+    if name == "device_info":
+        return "Text"
     if name in {"email", "phone", "password_hash", "token_hash", "license_number", "national_id", "full_name"}:
         return "String(255)"
     if any(h in name for h in TEXT_HINTS) or name.endswith("_notes"):
@@ -198,11 +200,12 @@ def sa_type(col: dict) -> str:
 
 def render(tables: dict[str, list[dict]], fks: dict) -> str:
     lines: list[str] = [
-        '"""SQLAlchemy models generated from FAITH in LIFE Diagrams/ERD ER Diagram/FAITH_in_LIFE_ERD.dbml.',
+        '"""SQLAlchemy models generated from final FAITH_in_LIFE_grouped.dbml.',
         "",
         "Do not edit by hand. Regenerate with backend/scripts/generate_models.py.",
         "User gains email verification, locale, and avatar fields required by the",
-        "account-management flows. EmbeddingIndex.embedding is JSON because",
+        "account-management flows. LoginSession.device_info is Text so a long browser",
+        "string can sit beside the refresh hash. EmbeddingIndex.embedding is JSON because",
         "pgvector is not installed on this PostgreSQL server.",
         '"""',
         "",

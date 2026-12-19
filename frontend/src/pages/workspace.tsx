@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, Outlet } from "react-router-dom";
+import { Link, Outlet, useNavigate } from "react-router-dom";
 import { AppShell, Avatar } from "@/components/shell";
 import { Button, Card, Field, inputClass, Skeleton, useToast } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -74,6 +74,7 @@ export function AdminLayout() {
     { to: "/app/admin", label: t("overview"), icon: <Home size={18} />, end: true },
     { to: "/app/admin/users", label: t("users"), icon: <Users size={18} /> },
     { to: "/app/admin/licenses", label: t("licenses"), icon: <Shield size={18} /> },
+    { to: "/app/admin/policies", label: t("policies"), icon: <Shield size={18} /> },
   ];
   return <AppShell items={items} settingsTo="/app/admin/settings"><Outlet /></AppShell>;
 }
@@ -222,6 +223,7 @@ type LinkRow = {
   patient_name: string | null;
   guardian_name: string | null;
   relationship_type: string | null;
+  account_status: string | null;
 };
 
 // تعرض طلبات الربط التي ينتظرها المريض.
@@ -261,15 +263,23 @@ function LinkInbox({ rows }: { rows: LinkRow[] }) {
 }
 
 // تعرض الروابط القائمة بين الوصي والمريض.
-function LinkList({ rows }: { rows: LinkRow[] }) {
+function LinkList({ rows, onRevoke }: { rows: LinkRow[]; onRevoke?: (id: string) => void }) {
   const { t } = useTranslation();
   if (rows.length === 0) return <p className="text-sm text-mist">{t("noLinks")}</p>;
   return (
     <div className="space-y-2">
       {rows.map((row) => (
-        <div key={row.link_id} className="flex items-center justify-between rounded-2xl bg-white px-4 py-3 shadow-card">
-          <span className="font-semibold">{row.patient_name || row.guardian_name}</span>
-          <span className="text-sm text-teal">{row.link_status}</span>
+        <div key={row.link_id} className="flex flex-col gap-2 rounded-2xl bg-white px-4 py-3 shadow-card sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-start">
+            <p className="font-semibold">{row.patient_name || row.guardian_name}</p>
+            <p className="text-sm text-mist">{row.relationship_type} · {row.account_status}</p>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="text-sm text-teal">{row.link_status}</span>
+            {onRevoke && row.link_status === "approved" ? (
+              <Button variant="ghost" onClick={() => onRevoke(row.link_id)}>{t("revokeLink")}</Button>
+            ) : null}
+          </div>
         </div>
       ))}
     </div>
@@ -318,6 +328,32 @@ type Prefs = {
   session_reminders_enabled?: boolean;
   emergency_alerts_enabled?: boolean;
   community_share_enabled?: boolean;
+  channel_preference?: string;
+};
+
+type ProfileFields = Prefs & {
+  preferences?: Prefs;
+  birth_date?: string | null;
+  gender?: string | null;
+  national_id?: string | null;
+  occupation?: string | null;
+  work_posture_notes?: string | null;
+  primary_language?: string | null;
+  professional_type?: string | null;
+  medical_title?: string | null;
+  specialization?: string | null;
+  years_of_experience?: number | null;
+  clinic_name?: string | null;
+  is_available?: boolean;
+  is_verified?: boolean;
+  license_number?: string | null;
+  license_status?: string | null;
+  license_issue_date?: string | null;
+  license_expiry_date?: string | null;
+  license_has_document?: boolean;
+  consent_required?: boolean;
+  relationship_type?: string | null;
+  emergency_contact?: boolean;
 };
 
 // تعرض إعدادات الحساب والتنبيهات والجلسات.
@@ -326,23 +362,72 @@ export function SettingsPage() {
   const toast = useToast();
   const user = useAuth((state) => state.user);
   const setUser = useAuth((state) => state.setUser);
-  const profile = (user?.profile || {}) as Prefs & { preferences?: Prefs };
+  const clear = useAuth((state) => state.clear);
+  const navigate = useNavigate();
+  const profile = (user?.profile || {}) as ProfileFields;
   const prefs = profile.preferences || {};
   const [name, setName] = useState(user?.full_name || "");
   const [phone, setPhone] = useState(user?.phone || "");
+  const [birth, setBirth] = useState(profile.birth_date || "");
+  const [gender, setGender] = useState(profile.gender || "undisclosed");
+  const [nationalId, setNationalId] = useState(profile.national_id || "");
+  const [occupation, setOccupation] = useState(profile.occupation || "");
+  const [posture, setPosture] = useState(profile.work_posture_notes || "");
+  const [language, setLanguage] = useState(profile.primary_language || user?.preferred_locale || "ar");
+  const [practice, setPractice] = useState(profile.professional_type || "physical_therapist");
+  const [title, setTitle] = useState(profile.medical_title || "");
+  const [specialty, setSpecialty] = useState(profile.specialization || "");
+  const [years, setYears] = useState(String(profile.years_of_experience ?? ""));
+  const [clinic, setClinic] = useState(profile.clinic_name || "");
+  const [available, setAvailable] = useState(Boolean(profile.is_available));
+  const [relation, setRelation] = useState(profile.relationship_type || "other");
+  const [emergency, setEmergency] = useState(Boolean(profile.emergency_contact));
+  const [licenseNo, setLicenseNo] = useState(profile.license_number || "");
+  const [authority, setAuthority] = useState("");
+  const [issuedOn, setIssuedOn] = useState(profile.license_issue_date || "");
+  const [expiresOn, setExpiresOn] = useState(profile.license_expiry_date || "");
+  const [licenseFile, setLicenseFile] = useState<File | null>(null);
+  const token = useAuth((state) => state.accessToken);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const sessions = useQuery({ queryKey: ["sessions"], queryFn: () => api<SessionRow[]>("/api/v1/users/me/sessions") });
   const links = useQuery({ queryKey: ["links"], queryFn: () => api<LinkRow[]>("/api/v1/users/me/links") });
   const isPatient = user?.roles.includes("patient");
+  const isDoctor = user?.roles.includes("doctor");
   const isGuardian = user?.roles.includes("guardian");
 
-  // يحفظ تعديلات الملف الشخصي.
+  // يحفظ تعديلات الملف الشخصي حسب الدور.
   async function saveProfile(event: React.FormEvent) {
     event.preventDefault();
-    const updated = await api<AuthUser>("/api/v1/users/me", { method: "PATCH", body: JSON.stringify({ full_name: name, phone }) });
-    setUser(updated);
-    toast(t("saved"));
+    const payload: Record<string, unknown> = { full_name: name, phone };
+    if (isPatient) {
+      payload.birth_date = birth || null;
+      payload.gender = gender;
+      payload.national_id = nationalId;
+      payload.occupation = occupation;
+      payload.work_posture_notes = posture;
+      payload.primary_language = language;
+      payload.preferred_locale = language === "en" ? "en" : "ar";
+    }
+    if (isDoctor) {
+      payload.professional_type = practice;
+      payload.medical_title = title;
+      payload.specialization = specialty;
+      payload.years_of_experience = years === "" ? null : Number(years);
+      payload.clinic_name = clinic;
+      payload.is_available = available;
+    }
+    if (isGuardian) {
+      payload.relationship_type = relation;
+      payload.emergency_contact = emergency;
+    }
+    try {
+      const updated = await api<AuthUser>("/api/v1/users/me", { method: "PATCH", body: JSON.stringify(payload) });
+      setUser(updated);
+      toast(t("saved"));
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t("loading"), "bad");
+    }
   }
 
   // يحفظ مفاتيح التنبيه فور تغييرها.
@@ -383,18 +468,143 @@ export function SettingsPage() {
             <Field label={t("fullName")}><input className={inputClass} value={name} onChange={(event) => setName(event.target.value)} /></Field>
             <Field label={t("email")}><input className={inputClass} value={user?.email || ""} disabled /></Field>
             <Field label={t("phone")}><input className={inputClass} value={phone} onChange={(event) => setPhone(event.target.value)} /></Field>
+            {isPatient ? (
+              <>
+                <Field label={t("birthDate")}><input className={inputClass} type="date" value={birth} onChange={(event) => setBirth(event.target.value)} /></Field>
+                <Field label={t("gender")}>
+                  <select className={inputClass} value={gender} onChange={(event) => setGender(event.target.value)}>
+                    <option value="female">{t("female")}</option>
+                    <option value="male">{t("male")}</option>
+                    <option value="undisclosed">{t("undisclosed")}</option>
+                  </select>
+                </Field>
+                <Field label={t("nationalId")}><input className={inputClass} value={nationalId} onChange={(event) => setNationalId(event.target.value)} /></Field>
+                <Field label={t("occupation")}><input className={inputClass} value={occupation} onChange={(event) => setOccupation(event.target.value)} /></Field>
+                <Field label={t("posture")}><input className={inputClass} value={posture} onChange={(event) => setPosture(event.target.value)} /></Field>
+                <Field label={t("primaryLanguage")}>
+                  <select className={inputClass} value={language} onChange={(event) => setLanguage(event.target.value)}>
+                    <option value="ar">العربية</option>
+                    <option value="en">English</option>
+                  </select>
+                </Field>
+              </>
+            ) : null}
+            {isDoctor ? (
+              <>
+                <Field label={t("practiceType")}>
+                  <select className={inputClass} value={practice} onChange={(event) => setPractice(event.target.value)}>
+                    <option value="physical_therapist">{t("physicalTherapist")}</option>
+                    <option value="physician">{t("physician")}</option>
+                  </select>
+                </Field>
+                <Field label={t("titleField")}><input className={inputClass} value={title} onChange={(event) => setTitle(event.target.value)} /></Field>
+                <Field label={t("specialty")}><input className={inputClass} value={specialty} onChange={(event) => setSpecialty(event.target.value)} /></Field>
+                <Field label={t("years")}><input className={inputClass} type="number" min={0} value={years} onChange={(event) => setYears(event.target.value)} /></Field>
+                <Field label={t("clinic")}><input className={inputClass} value={clinic} onChange={(event) => setClinic(event.target.value)} /></Field>
+                <p className="text-sm text-mist">{profile.is_verified ? t("verified") : t("notVerified")}</p>
+                <Toggle label={t("availableNow")} checked={available} onChange={setAvailable} />
+              </>
+            ) : null}
+            {isGuardian ? (
+              <>
+                <Field label={t("relation")}>
+                  <select className={inputClass} value={relation} onChange={(event) => setRelation(event.target.value)}>
+                    <option value="parent">{t("parent")}</option>
+                    <option value="child">{t("child")}</option>
+                    <option value="spouse">{t("spouse")}</option>
+                    <option value="sibling">{t("sibling")}</option>
+                    <option value="other">{t("other")}</option>
+                  </select>
+                </Field>
+                <Toggle label={t("emergency")} checked={emergency} onChange={setEmergency} />
+              </>
+            ) : null}
           </div>
           <Button className="mt-4" type="submit">{t("save")}</Button>
         </Card>
       </form>
 
+      {isDoctor ? (
+        <Card className="mt-4">
+          <h2 className="text-lg font-extrabold">{t("license")}</h2>
+          <p className="mt-2 text-sm text-mist">{profile.license_status || t("notVerified")}</p>
+          <form
+            className="mt-4 grid gap-4 md:grid-cols-2"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (!licenseFile) {
+                toast(t("licenseFile"), "bad");
+                return;
+              }
+              const body = new FormData();
+              body.append("license_number", licenseNo);
+              body.append("issuing_authority", authority);
+              body.append("issue_date", issuedOn);
+              body.append("expiry_date", expiresOn);
+              body.append("file", licenseFile);
+              try {
+                const updated = await api<AuthUser>("/api/v1/users/me/license", { method: "POST", body });
+                setUser(updated);
+                toast(t("saved"));
+              } catch (error) {
+                toast(error instanceof Error ? error.message : t("loading"), "bad");
+              }
+            }}
+          >
+            <Field label={t("license")}><input className={inputClass} value={licenseNo} onChange={(event) => setLicenseNo(event.target.value)} required /></Field>
+            <Field label={t("authority")}><input className={inputClass} value={authority} onChange={(event) => setAuthority(event.target.value)} required /></Field>
+            <Field label={t("issueDate")}><input className={inputClass} type="date" value={issuedOn} onChange={(event) => setIssuedOn(event.target.value)} required /></Field>
+            <Field label={t("expiryDate")}><input className={inputClass} type="date" value={expiresOn} onChange={(event) => setExpiresOn(event.target.value)} required /></Field>
+            <Field label={t("licenseFile")}><input className={inputClass} type="file" accept="application/pdf" onChange={(event) => setLicenseFile(event.target.files?.[0] || null)} /></Field>
+            <div className="flex items-end gap-2">
+              <Button type="submit">{t("submitLicense")}</Button>
+              {profile.license_has_document ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={async () => {
+                    const response = await fetch("/api/v1/users/me/license/document", { headers: { Authorization: `Bearer ${token}` } });
+                    if (!response.ok) return;
+                    window.open(URL.createObjectURL(await response.blob()));
+                  }}
+                >
+                  {t("openLicense")}
+                </Button>
+              ) : null}
+            </div>
+          </form>
+        </Card>
+      ) : null}
+
       <Card className="mt-4">
         <h2 className="text-lg font-extrabold">{t("privacyNotices")}</h2>
         <div className="mt-4 divide-y divide-line">
+          <Field label={t("channel")}>
+            <select
+              className={inputClass}
+              value={prefs.channel_preference || "email"}
+              onChange={(event) => void savePrefs({ channel_preference: event.target.value })}
+            >
+              <option value="email">{t("channelEmail")}</option>
+              <option value="in_app">{t("channelInApp")}</option>
+            </select>
+          </Field>
           <Toggle label={t("sessionReminders")} checked={Boolean(prefs.session_reminders_enabled)} onChange={(value) => void savePrefs({ session_reminders_enabled: value })} />
           <Toggle label={t("progressAlerts")} checked={Boolean(prefs.medical_alerts_enabled)} onChange={(value) => void savePrefs({ medical_alerts_enabled: value })} />
           <Toggle label={t("emergencyAlerts")} checked={prefs.emergency_alerts_enabled !== false} onChange={(value) => void savePrefs({ emergency_alerts_enabled: value })} />
           {isPatient ? <Toggle label={t("communityShare")} checked={Boolean(profile.community_share_enabled)} onChange={(value) => void savePrefs({ community_share_enabled: value })} /> : null}
+          {profile.consent_required ? null : (
+            <button
+              className="mt-4 text-sm font-semibold text-coral"
+              onClick={async () => {
+                const updated = await api<AuthUser>("/api/v1/consents/revoke", { method: "POST" });
+                setUser(updated);
+                toast(t("saved"));
+              }}
+            >
+              {t("revokePolicy")}
+            </button>
+          )}
         </div>
       </Card>
 
@@ -406,9 +616,9 @@ export function SettingsPage() {
             event.preventDefault();
             try {
               await api("/api/v1/users/me/password", { method: "POST", body: JSON.stringify({ current_password: current, new_password: next }) });
-              setCurrent("");
-              setNext("");
-              toast(t("saved"));
+              clear();
+              toast(t("signedOutPassword"));
+              navigate("/login");
             } catch (error) {
               toast(error instanceof Error ? error.message : t("loading"), "bad");
             }
@@ -420,7 +630,21 @@ export function SettingsPage() {
         </form>
       </Card>
 
-      {isPatient ? <div className="mt-4">{links.isLoading ? <Skeleton className="h-24" /> : <LinkInbox rows={(links.data || []).filter((row) => row.link_status === "pending")} />}</div> : null}
+      {isPatient ? (
+        <div className="mt-4">
+          {links.isLoading ? <Skeleton className="h-24" /> : <LinkInbox rows={(links.data || []).filter((row) => row.link_status === "pending")} />}
+          <div className="mt-4">
+            <LinkList
+              rows={(links.data || []).filter((row) => row.link_status === "approved")}
+              onRevoke={async (id) => {
+                await api(`/api/v1/users/me/links/${id}/decision`, { method: "POST", body: JSON.stringify({ decision: "revoked" }) });
+                await links.refetch();
+                toast(t("saved"));
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
       {isGuardian ? <div className="mt-4"><LinkAsk /></div> : null}
 
       <Card className="mt-4">
@@ -469,10 +693,13 @@ type LicenseRow = {
   license_id: string;
   license_number: string | null;
   issuing_authority: string | null;
+  issue_date: string | null;
+  expiry_date: string | null;
   doctor_name: string | null;
   email: string | null;
   medical_title: string | null;
   status: string | null;
+  has_document: boolean;
 };
 
 // تعرض الحسابات وتتيح إيقافها أو إعادتها.
@@ -542,6 +769,7 @@ export function AdminLicensesPage() {
   const { t } = useTranslation();
   const toast = useToast();
   const [notes, setNotes] = useState("");
+  const token = useAuth((state) => state.accessToken);
   const licenses = useQuery({ queryKey: ["licenses"], queryFn: () => api<LicenseRow[]>("/api/v1/admin/licenses") });
   return (
     <div>
@@ -553,6 +781,19 @@ export function AdminLicensesPage() {
           <Card key={license.license_id}>
             <p className="font-extrabold">{license.doctor_name}</p>
             <p className="text-sm text-mist">{license.medical_title} · {license.license_number} · {license.issuing_authority}</p>
+            <p className="text-sm text-mist">{license.issue_date} → {license.expiry_date}</p>
+            {license.has_document ? (
+              <button
+                className="mt-2 text-sm font-semibold text-teal"
+                onClick={async () => {
+                  const response = await fetch(`/api/v1/admin/licenses/${license.license_id}/document`, { headers: { Authorization: `Bearer ${token}` } });
+                  if (!response.ok) return;
+                  window.open(URL.createObjectURL(await response.blob()));
+                }}
+              >
+                {t("openLicense")}
+              </button>
+            ) : null}
             <div className="mt-3 flex gap-2">
               <Button
                 onClick={async () => {
@@ -577,6 +818,37 @@ export function AdminLicensesPage() {
           </Card>
         ))}
       </div>
+    </div>
+  );
+}
+
+// ينشر المدير نسخة جديدة من سياسة الخصوصية.
+export function AdminPoliciesPage() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const [version, setVersion] = useState("");
+  const [content, setContent] = useState("");
+  return (
+    <div>
+      <PageTitle kicker={t("adminArea")} title={t("policies")} body={t("consentBody")} />
+      <form
+        className="grid gap-4"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          try {
+            await api("/api/v1/admin/policies", { method: "POST", body: JSON.stringify({ version, content }) });
+            toast(t("saved"));
+            setVersion("");
+            setContent("");
+          } catch (error) {
+            toast(error instanceof Error ? error.message : t("loading"), "bad");
+          }
+        }}
+      >
+        <Field label={t("policyVersion")}><input className={inputClass} value={version} onChange={(event) => setVersion(event.target.value)} required /></Field>
+        <Field label={t("policyContent")}><textarea className={`${inputClass} min-h-40 py-3`} value={content} onChange={(event) => setContent(event.target.value)} required /></Field>
+        <Button type="submit">{t("publishPolicy")}</Button>
+      </form>
     </div>
   );
 }

@@ -38,12 +38,17 @@ from app.models import (
     PasswordResetRequest,
     PatientGuardianLink,
     PatientProfile,
+    Permission,
     PrivacyConsent,
     Role,
+    RolePermission,
     SpecialtyExpertise,
     User,
+    UserBanRecord,
     UserRole,
 )
+
+OTP_LIMIT = 5
 from app.services.email_service import send_otp
 from app.services.notifications import notify_user
 
@@ -61,6 +66,16 @@ def _now() -> datetime:
 
 
 # يجلب رموز أدوار المستخدم من قاعدة البيانات.
+async def permission_codes(session: AsyncSession, user_id: uuid.UUID) -> set[str]:
+    rows = await session.scalars(
+        select(Permission.permission_code)
+        .join(RolePermission, RolePermission.permission_id == Permission.permission_id)
+        .join(UserRole, UserRole.role_id == RolePermission.role_id)
+        .where(UserRole.user_id == user_id)
+    )
+    return {code for code in rows.all() if code}
+
+
 async def role_codes(session: AsyncSession, user_id: uuid.UUID) -> list[str]:
     result = await session.execute(
         select(Role.role_code)
@@ -92,17 +107,31 @@ async def build_profile(session: AsyncSession, user: User) -> dict:
                 .where(LicenseCredential.doctor_id == doctor.doctor_id)
                 .order_by(LicenseCredential.issue_date.desc().nulls_last())
             )
+            if (
+                license_row
+                and license_row.status == "approved"
+                and license_row.expiry_date is not None
+                and license_row.expiry_date < _now().date()
+            ):
+                license_row.status = "expired"
+                doctor.is_verified = False
+                doctor.is_available = False
+                await session.commit()
             expertise = await session.scalar(
                 select(SpecialtyExpertise).where(SpecialtyExpertise.doctor_id == doctor.doctor_id)
             )
             profile.update(
                 {
                     "doctor_id": doctor.doctor_id,
+                    "professional_type": doctor.professional_type,
                     "medical_title": doctor.medical_title,
                     "clinic_name": doctor.clinic_name,
                     "is_verified": bool(doctor.is_verified),
                     "license_number": license_row.license_number if license_row else None,
                     "license_status": license_row.status if license_row else None,
+                    "license_issue_date": license_row.issue_date.isoformat() if license_row and license_row.issue_date else None,
+                    "license_expiry_date": license_row.expiry_date.isoformat() if license_row and license_row.expiry_date else None,
+                    "license_has_document": bool(license_row and license_row.document_uri),
                     "specialization": doctor.specialization or (expertise.specialty_name if expertise else None),
                     "years_of_experience": doctor.years_of_experience,
                     "is_available": bool(doctor.is_available),
@@ -145,6 +174,9 @@ async def build_profile(session: AsyncSession, user: User) -> dict:
             )
         profile["community_share_enabled"] = bool(consent and consent.status == "approved" and consent.revoked_at is None)
         profile["record_id"] = record.record_id if record else None
+    from app.services.consents import consent_snapshot
+
+    profile.update(await consent_snapshot(session, user.user_id))
     return profile
 
 
@@ -180,11 +212,16 @@ async def _policy(session: AsyncSession) -> ConsentPolicy | None:
 
 
 # ينشئ رمز تحقق ويحفظ بصمته ثم يرسله بالبريد.
-async def issue_otp(session: AsyncSession, user: User, purpose: str) -> None:
+async def issue_otp(session: AsyncSession, user: User, purpose: str) -> str | None:
     code = new_otp()
     expires = _now() + timedelta(minutes=get_settings().otp_minutes)
     digest = hash_token(code)
     if purpose == "reset":
+        await session.execute(
+            update(PasswordResetRequest)
+            .where(PasswordResetRequest.user_id == user.user_id, PasswordResetRequest.used.is_(False))
+            .values(used=True)
+        )
         session.add(
             PasswordResetRequest(
                 user_id=user.user_id,
@@ -206,7 +243,8 @@ async def issue_otp(session: AsyncSession, user: User, purpose: str) -> None:
     redis = await get_redis()
     if redis is not None:
         await redis.set(f"otp:{purpose}:{user.user_id}", digest, ex=get_settings().otp_minutes * 60)
-    await send_otp(user.email or "", user.preferred_locale or "ar", "verify" if purpose == "verify" else "reset", code)
+    delivery = await send_otp(user.email or "", user.preferred_locale or "ar", "verify" if purpose == "verify" else "reset", code)
+    return code if delivery == "dev" else None
 
 
 # ينشئ المستخدم ودوره وملفه ثم يرسل رمز تأكيد البريد.
@@ -267,30 +305,30 @@ async def register_user(session: AsyncSession, data) -> dict:
         session.add(guardian)
         await session.flush()
         if data.guardian.patient_email:
-            try:
-                await request_guardian_link(
-                    session,
-                    guardian,
-                    user,
-                    patient_email=str(data.guardian.patient_email),
-                    national_id=None,
-                )
-            except AppError as exc:
-                if exc.code != "patient_not_found":
-                    raise
+            await request_guardian_link(
+                session,
+                guardian,
+                user,
+                patient_email=str(data.guardian.patient_email),
+                national_id=None,
+            )
 
-    await issue_otp(session, user, "verify")
+    dev_otp = await issue_otp(session, user, "verify")
     await session.commit()
-    return {"email": user.email, "message": "verification_sent"}
+    return {"email": user.email, "message": "verification_sent", "dev_otp": dev_otp}
 
 
 # ينشئ ملف المريض وحلقة الرعاية والسجل الطبي الأولي.
 async def _create_patient(session: AsyncSession, user: User, data, now: datetime) -> PatientProfile:
+    if data.national_id:
+        taken = await session.scalar(select(PatientProfile).where(PatientProfile.national_id == data.national_id))
+        if taken:
+            raise AppError("national_id_taken", 409, "This national id is already registered.")
     patient = PatientProfile(
         user_id=user.user_id,
         birth_date=data.birth_date,
         gender=data.gender,
-        national_id=data.national_id,
+        national_id=data.national_id or None,
         occupation=data.occupation,
         work_posture_notes=data.work_posture_notes,
         primary_language=user.preferred_locale,
@@ -357,7 +395,7 @@ async def _create_doctor(session: AsyncSession, user: User, data) -> None:
         raise AppError("license_taken", 409, "This license number is already registered.")
     doctor = DoctorProfile(
         user_id=user.user_id,
-        professional_type="clinician",
+        professional_type=data.professional_type,
         medical_title=data.medical_title,
         specialization=data.specialization,
         years_of_experience=data.years_of_experience,
@@ -386,20 +424,35 @@ async def _create_doctor(session: AsyncSession, user: User, data) -> None:
     )
 
 
-# يلغي الرمز السابق ويرسل رمزاً جديداً.
-async def resend_otp(session: AsyncSession, email: str, purpose: str) -> None:
+# يلغي الرمز السابق ويرسل رمزاً جديداً، مع حد لإعادة الإرسال.
+async def resend_otp(session: AsyncSession, email: str, purpose: str) -> str | None:
     user = await session.scalar(select(User).where(func.lower(User.email) == email.lower()))
-    if user and purpose == "verify" and not user.email_verified:
+    if user is None:
+        return None
+    if await _recent_attempts(session, user.user_id, "otp_resend") >= OTP_LIMIT:
+        raise AppError("locked", 429, "Too many attempts. Try again in a few minutes.")
+    dev_otp = None
+    if purpose == "verify" and not user.email_verified:
         await session.execute(
             update(AuthToken)
             .where(AuthToken.user_id == user.user_id, AuthToken.token_type == "email_otp", AuthToken.revoked.is_(False))
             .values(revoked=True)
         )
-        await issue_otp(session, user, "verify")
-        await session.commit()
-    elif user and purpose == "reset":
-        await issue_otp(session, user, "reset")
-        await session.commit()
+        dev_otp = await issue_otp(session, user, "verify")
+    elif purpose == "reset" and user.account_status != "banned":
+        dev_otp = await issue_otp(session, user, "reset")
+    else:
+        return None
+    session.add(
+        LoginAttempt(
+            user_id=user.user_id,
+            success=True,
+            failure_reason="otp_resend",
+            attempted_at=_now(),
+        )
+    )
+    await session.commit()
+    return dev_otp
 
 
 # يؤكد البريد إذا طابق الرمز ثم يفتح الجلسة.
@@ -407,6 +460,8 @@ async def verify_email(session: AsyncSession, email: str, code: str, ip: str | N
     user = await session.scalar(select(User).where(func.lower(User.email) == email.lower()))
     if user is None:
         raise AppError("invalid_code", 400, "The verification code is not valid.")
+    if await _recent_attempts(session, user.user_id, "otp_invalid") >= OTP_LIMIT:
+        raise AppError("locked", 429, "Too many attempts. Try again in a few minutes.")
     token = await session.scalar(
         select(AuthToken)
         .where(
@@ -416,9 +471,14 @@ async def verify_email(session: AsyncSession, email: str, code: str, ip: str | N
         )
         .order_by(AuthToken.expires_at.desc())
     )
-    if token is None or token.expires_at is None or token.expires_at < _now() or not token.token_hash:
-        raise AppError("invalid_code", 400, "The verification code is not valid.")
-    if not otp_matches(code, token.token_hash):
+    if (
+        token is None
+        or token.expires_at is None
+        or token.expires_at < _now()
+        or not token.token_hash
+        or not otp_matches(code, token.token_hash)
+    ):
+        await _note_otp_failure(session, user.user_id)
         raise AppError("invalid_code", 400, "The verification code is not valid.")
     token.revoked = True
     user.email_verified = True
@@ -429,25 +489,58 @@ async def verify_email(session: AsyncSession, email: str, code: str, ip: str | N
     return pair
 
 
-# يعد محاولات الدخول الفاشلة الأخيرة.
-async def _recent_failures(session: AsyncSession, user_id: uuid.UUID) -> int:
+# يعد المحاولات الأخيرة لسبب واحد، حتى لا يختلط الدخول مع رمز التحقق.
+async def _recent_attempts(session: AsyncSession, user_id: uuid.UUID, reason: str) -> int:
     since = _now() - timedelta(minutes=15)
     result = await session.scalar(
         select(func.count())
         .select_from(LoginAttempt)
         .where(
             LoginAttempt.user_id == user_id,
-            LoginAttempt.success.is_(False),
+            LoginAttempt.failure_reason == reason,
             LoginAttempt.attempted_at >= since,
         )
     )
     return int(result or 0)
 
 
+# يسجّل تخمين رمز خاطئ ثم يحفظه قبل رفض الطلب.
+async def _note_otp_failure(session: AsyncSession, user_id: uuid.UUID) -> None:
+    session.add(
+        LoginAttempt(
+            user_id=user_id,
+            success=False,
+            failure_reason="otp_invalid",
+            attempted_at=_now(),
+        )
+    )
+    await session.commit()
+
+
+# يرفع الإيقاف إذا انتهت مدة كل سجل حظر نشط.
+async def release_expired_ban(session: AsyncSession, user: User) -> None:
+    if user.account_status != "banned":
+        return
+    bans = list(
+        await session.scalars(
+            select(UserBanRecord).where(UserBanRecord.user_id == user.user_id, UserBanRecord.status == "active")
+        )
+    )
+    now = _now()
+    if not bans or any(ban.lifts_at is None or ban.lifts_at > now for ban in bans):
+        return
+    for ban in bans:
+        ban.status = "lifted"
+    user.account_status = "active" if user.email_verified else "pending_verification"
+    await session.commit()
+
+
 # يتحقق من الحساب وكلمة المرور ويفتح الجلسة المناسبة.
 async def login(session: AsyncSession, email: str, password: str, role: str | None, ip: str | None, device: str | None) -> dict:
     user = await session.scalar(select(User).where(func.lower(User.email) == email.lower()))
-    if user and await _recent_failures(session, user.user_id) >= 5:
+    if user:
+        await release_expired_ban(session, user)
+    if user and await _recent_attempts(session, user.user_id, "invalid_credentials") >= OTP_LIMIT:
         raise AppError("locked", 429, "Too many attempts. Try again in a few minutes.")
 
     if user is None or not user.password_hash or not verify_password(password, user.password_hash):
@@ -513,7 +606,7 @@ async def _open_session(session: AsyncSession, user: User, ip: str | None, devic
         )
     )
     roles = await role_codes(session, user.user_id)
-    access = create_access_token(user.user_id, roles)
+    access = create_access_token(user.user_id, roles, login_session.session_id)
     profile = await build_profile(session, user)
     return {
         "access_token": access,
@@ -533,8 +626,14 @@ async def refresh_tokens(session: AsyncSession, raw_token: str) -> dict:
         raise AppError("invalid_token", 401, "Refresh token is not valid.") from exc
     if payload.get("type") != "refresh":
         raise AppError("invalid_token", 401, "Refresh token is not valid.")
-    user = await session.get(User, uuid.UUID(payload["sub"]))
-    if user is None or user.account_status in {"banned", "pending_verification"}:
+    try:
+        user = await session.get(User, uuid.UUID(payload["sub"]))
+    except ValueError as exc:
+        raise AppError("invalid_token", 401, "Refresh token is not valid.") from exc
+    if user is None:
+        raise AppError("invalid_token", 401, "Refresh token is not valid.")
+    await release_expired_ban(session, user)
+    if user.account_status in {"banned", "pending_verification"}:
         raise AppError("invalid_token", 401, "Refresh token is not valid.")
     digest = hash_token(payload["jti"])
     stored = await session.scalar(
@@ -548,7 +647,10 @@ async def refresh_tokens(session: AsyncSession, raw_token: str) -> dict:
     if stored is None or stored.expires_at is None or stored.expires_at < _now():
         raise AppError("invalid_token", 401, "Refresh token is not valid.")
     stored.revoked = True
-    session_id = uuid.UUID(payload["sid"])
+    try:
+        session_id = uuid.UUID(payload["sid"])
+    except (KeyError, ValueError) as exc:
+        raise AppError("invalid_token", 401, "Refresh token is not valid.") from exc
     login_session = await session.get(LoginSession, session_id)
     if login_session is None or login_session.status != "active":
         raise AppError("invalid_token", 401, "Session has ended.")
@@ -569,7 +671,7 @@ async def refresh_tokens(session: AsyncSession, raw_token: str) -> dict:
     roles = await role_codes(session, user.user_id)
     await session.commit()
     return {
-        "access_token": create_access_token(user.user_id, roles),
+        "access_token": create_access_token(user.user_id, roles, session_id),
         "refresh_token": refresh,
         "token_type": "bearer",
         "expires_in": get_settings().access_token_minutes * 60,
@@ -597,11 +699,23 @@ async def logout(session: AsyncSession, raw_token: str | None) -> None:
 
 
 # يرسل رمز استعادة إذا كان الحساب موجوداً وغير موقوف.
-async def forgot_password(session: AsyncSession, email: str) -> None:
+async def forgot_password(session: AsyncSession, email: str) -> str | None:
     user = await session.scalar(select(User).where(func.lower(User.email) == email.lower()))
-    if user and user.account_status != "banned":
-        await issue_otp(session, user, "reset")
-        await session.commit()
+    if user is None or user.account_status == "banned":
+        return None
+    if await _recent_attempts(session, user.user_id, "otp_resend") >= OTP_LIMIT:
+        raise AppError("locked", 429, "Too many attempts. Try again in a few minutes.")
+    dev_otp = await issue_otp(session, user, "reset")
+    session.add(
+        LoginAttempt(
+            user_id=user.user_id,
+            success=True,
+            failure_reason="otp_resend",
+            attempted_at=_now(),
+        )
+    )
+    await session.commit()
+    return dev_otp
 
 
 # يغيّر كلمة المرور بعد مطابقة رمز الاستعادة.
@@ -609,6 +723,8 @@ async def reset_password(session: AsyncSession, email: str, code: str, new_passw
     user = await session.scalar(select(User).where(func.lower(User.email) == email.lower()))
     if user is None:
         raise AppError("invalid_code", 400, "The reset code is not valid.")
+    if await _recent_attempts(session, user.user_id, "otp_invalid") >= OTP_LIMIT:
+        raise AppError("locked", 429, "Too many attempts. Try again in a few minutes.")
     request = await session.scalar(
         select(PasswordResetRequest)
         .where(PasswordResetRequest.user_id == user.user_id, PasswordResetRequest.used.is_(False))
@@ -621,6 +737,7 @@ async def reset_password(session: AsyncSession, email: str, code: str, new_passw
         or not request.token_hash
         or not otp_matches(code, request.token_hash)
     ):
+        await _note_otp_failure(session, user.user_id)
         raise AppError("invalid_code", 400, "The reset code is not valid.")
     request.used = True
     user.password_hash = hash_password(new_password)
@@ -647,7 +764,7 @@ async def request_guardian_link(
 ) -> dict:
     patient = await _find_patient(session, patient_email, national_id)
     if patient is None:
-        raise AppError("patient_not_found", 404, "No patient matched those details.")
+        return {"status": "queued"}
     existing = await session.scalar(
         select(PatientGuardianLink).where(
             PatientGuardianLink.patient_id == patient.patient_id,
@@ -655,7 +772,7 @@ async def request_guardian_link(
         )
     )
     if existing and existing.link_status in {"pending", "approved"}:
-        raise AppError("link_exists", 409, "A link request already exists.")
+        return {"status": "queued"}
     now = _now()
     if existing:
         existing.link_status = "pending"
@@ -681,7 +798,7 @@ async def request_guardian_link(
             else f"{actor.full_name} asked to follow your care."
         )
         await notify_user(session, patient_user.user_id, title, body, "guardian_link", str(link.link_id))
-    return {"link_id": link.link_id, "link_status": link.link_status}
+    return {"status": "queued"}
 
 
 # يبحث عن المريض بالبريد أو برقم الهوية.

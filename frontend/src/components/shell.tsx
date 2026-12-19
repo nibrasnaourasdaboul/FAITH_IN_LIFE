@@ -1,9 +1,9 @@
 import { ArrowRight, Heart, Menu, X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { NavLink, Link, useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
-import { homeFor, useAuth } from "@/store/auth";
+import { homeFor, useAuth, type AuthUser } from "@/store/auth";
 
 // يعرض شعار المنصة.
 export function Logo({ light = false }: { light?: boolean }) {
@@ -124,10 +124,18 @@ export function AppShell({
 }) {
   const { t, i18n } = useTranslation();
   const user = useAuth((state) => state.user);
+  const setUser = useAuth((state) => state.setUser);
   const clear = useAuth((state) => state.clear);
   const refreshToken = useAuth((state) => state.refreshToken);
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [notices, setNotices] = useState<{ notification_id: string; title: string | null; read_flag: boolean }[]>([]);
+  useEffect(() => {
+    if (!user) return;
+    api<{ notification_id: string; title: string | null; read_flag: boolean }[]>("/api/v1/users/me/notifications")
+      .then(setNotices)
+      .catch(() => setNotices([]));
+  }, [user]);
   const locale = i18n.language.startsWith("en") ? "en" : "ar";
   const dateLabel = new Intl.DateTimeFormat(locale, { weekday: "long", day: "numeric", month: "long" }).format(new Date());
 
@@ -201,10 +209,46 @@ export function AppShell({
           </div>
         ) : null}
         <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+          {notices.some((note) => !note.read_flag) ? (
+            <div className="mb-4 rounded-card bg-white p-4 text-start shadow-card">
+              <p className="font-extrabold">{t("notices")}</p>
+              <div className="mt-2 space-y-2">
+                {notices.filter((note) => !note.read_flag).map((note) => (
+                  <button
+                    key={note.notification_id}
+                    className="block w-full text-start text-sm"
+                    onClick={async () => {
+                      await api(`/api/v1/users/me/notifications/${note.notification_id}/read`, { method: "POST" });
+                      setNotices((rows) => rows.map((row) => (row.notification_id === note.notification_id ? { ...row, read_flag: true } : row)));
+                    }}
+                  >
+                    {note.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
           <div className="mb-6 hidden items-center justify-between lg:flex">
             <p className="text-sm text-mist">{dateLabel}</p>
             <LanguageToggle />
           </div>
+          {user?.profile && (user.profile as { consent_required?: boolean }).consent_required ? (
+            <div className="mb-6 rounded-card bg-white p-5 text-start shadow-card">
+              <p className="font-extrabold">{t("consentTitle")} {(user.profile as { policy_version?: string }).policy_version}</p>
+              <p className="mt-2 text-sm leading-7 text-mist">
+                {(user.profile as { policy_content?: string | null }).policy_content || t("consentBody")}
+              </p>
+              <button
+                className="mt-4 min-h-12 rounded-full bg-teal px-5 font-semibold text-white"
+                onClick={async () => {
+                  const updated = await api<AuthUser>("/api/v1/consents/accept", { method: "POST" });
+                  if (updated) setUser(updated);
+                }}
+              >
+                {t("acceptPolicy")}
+              </button>
+            </div>
+          ) : null}
           {children}
         </div>
       </div>
@@ -214,7 +258,29 @@ export function AppShell({
 
 // يعرض صورة الحساب أو الحرف الأول من الاسم.
 export function Avatar({ name, uri }: { name: string; uri?: string | null }) {
-  if (uri) return <img src={uri} alt="" className="h-11 w-11 rounded-full object-cover" />;
+  const token = useAuth((state) => state.accessToken);
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (!uri || !token) {
+      setSrc(null);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl = "";
+    fetch("/api/v1/users/me/avatar", { headers: { Authorization: `Bearer ${token}` } })
+      .then((response) => (response.ok ? response.blob() : null))
+      .then((blob) => {
+        if (!blob || cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch(() => setSrc(null));
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [uri, token]);
+  if (src) return <img src={src} alt="" className="h-11 w-11 rounded-full object-cover" />;
   const letter = name.trim().charAt(0) || "•";
   return <span className="grid h-11 w-11 place-items-center rounded-full bg-sand font-bold text-teal">{letter}</span>;
 }

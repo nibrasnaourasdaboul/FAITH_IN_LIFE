@@ -50,9 +50,31 @@ class StorageService:
 
         destination = self.root / bucket / key
         destination.write_bytes(data)
-        if bucket == "avatars":
-            return f"/media/avatars/{key}"
         return f"local://{bucket}/{key}"
+
+    # يقرأ ملفاً خاصاً من المسار المحلي أو من مينيو.
+    def read_bytes(self, uri: str) -> bytes:
+        if uri.startswith("local://"):
+            bucket, key = uri.removeprefix("local://").split("/", 1)
+            path = (self.root / bucket / key).resolve()
+            if self.root.resolve() not in path.parents or not path.is_file():
+                raise FileNotFoundError(uri)
+            return path.read_bytes()
+        if uri.startswith("/media/avatars/"):
+            path = (self.root / "avatars" / Path(uri).name).resolve()
+            if not path.is_file():
+                raise FileNotFoundError(uri)
+            return path.read_bytes()
+        if uri.startswith("s3://") and self.settings.storage_backend == "minio":
+            _, rest = uri.split("://", 1)
+            bucket, key = rest.split("/", 1)
+            response = self._client().get_object(bucket, key)
+            try:
+                return response.read()
+            finally:
+                response.close()
+                response.release_conn()
+        raise FileNotFoundError(uri)
 
 
 storage = StorageService()

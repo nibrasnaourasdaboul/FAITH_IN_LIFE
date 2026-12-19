@@ -2,7 +2,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { z } from "zod";
 import { AuthPanel, LanguageToggle, Logo } from "@/components/shell";
 import { Button, Field, inputClass, useToast } from "@/components/ui";
@@ -119,6 +119,7 @@ const registerSchema = z.object({
   medical_title: z.string().optional(),
   specialization: z.string().optional(),
   years_of_experience: z.coerce.number().min(0).max(80).optional(),
+  professional_type: z.string().optional(),
   clinic_name: z.string().optional(),
   license_number: z.string().optional(),
   issuing_authority: z.string().optional(),
@@ -140,7 +141,7 @@ export function RegisterPage() {
   const [show, setShow] = useState(false);
   const form = useForm<z.infer<typeof registerSchema>>({
     resolver: zodResolver(registerSchema),
-    defaultValues: { accepted_privacy: true, gender: "female", pain_level: 3, emergency_contact: true, relationship_type: "parent", years_of_experience: 1 },
+    defaultValues: { accepted_privacy: true, gender: "female", pain_level: 3, emergency_contact: true, relationship_type: "parent", years_of_experience: 1, professional_type: "physical_therapist" },
   });
   const birth = form.watch("birth_date");
   const age = birth ? Math.max(0, new Date().getFullYear() - new Date(birth).getFullYear()) : null;
@@ -178,6 +179,7 @@ export function RegisterPage() {
         return;
       }
       payload.doctor = {
+        professional_type: values.professional_type || "physical_therapist",
         medical_title: values.medical_title,
         specialization: values.specialization,
         years_of_experience: values.years_of_experience ?? 0,
@@ -194,8 +196,8 @@ export function RegisterPage() {
       };
     }
     try {
-      await api("/api/v1/auth/register", { method: "POST", body: JSON.stringify(payload) });
-      navigate(`/verify-email?email=${encodeURIComponent(values.email)}`);
+      const result = await api<{ dev_otp?: string | null }>("/api/v1/auth/register", { method: "POST", body: JSON.stringify(payload) });
+      navigate(`/verify-email?email=${encodeURIComponent(values.email)}`, { state: { devOtp: result.dev_otp || "" } });
     } catch (error) {
       toast(authMessage(error, t("loading"), t("serverDown"), t("emailFailed")), "bad");
     }
@@ -239,6 +241,12 @@ export function RegisterPage() {
         ) : null}
         {role === "doctor" ? (
           <>
+            <Field label={t("practiceType")}>
+              <select className={inputClass} {...form.register("professional_type")}>
+                <option value="physical_therapist">{t("physicalTherapist")}</option>
+                <option value="physician">{t("physician")}</option>
+              </select>
+            </Field>
             <Field label={t("titleField")}><input className={inputClass} {...form.register("medical_title")} /></Field>
             <Field label={t("specialty")}><input className={inputClass} {...form.register("specialization")} /></Field>
             <Field label={t("years")}><input className={inputClass} type="number" min={0} {...form.register("years_of_experience")} /></Field>
@@ -281,9 +289,11 @@ export function VerifyPage() {
   const [params] = useSearchParams();
   const email = params.get("email") || "";
   const navigate = useNavigate();
+  const location = useLocation();
   const setSession = useAuth((state) => state.setSession);
   const toast = useToast();
   const [code, setCode] = useState("");
+  const [devOtp, setDevOtp] = useState((location.state as { devOtp?: string } | null)?.devOtp || "");
 
   // يرسل الرمز ويفتح الحساب بعد نجاح التحقق.
   async function submit(event: React.FormEvent) {
@@ -305,6 +315,7 @@ export function VerifyPage() {
       <h1 className="text-4xl font-extrabold">{t("verifyTitle")}</h1>
       <p className="mt-2 text-mist">{t("verifyLead")}</p>
       <p className="mt-2 font-semibold">{email}</p>
+      {devOtp ? <p className="mt-4 rounded-2xl bg-sand px-4 py-3 text-sm">{t("devOtp")} <span className="font-extrabold tracking-[0.3em]">{devOtp}</span></p> : null}
       <form className="mt-8 space-y-4" onSubmit={submit}>
         <Field label={t("code")}>
           <input className={`${inputClass} text-center text-2xl tracking-[0.4em]`} inputMode="numeric" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))} />
@@ -315,9 +326,10 @@ export function VerifyPage() {
         className="mt-4 text-sm font-semibold text-teal"
         onClick={async () => {
           try {
-            await api("/api/v1/auth/resend-otp", { method: "POST", body: JSON.stringify({ email, purpose: "verify" }) });
+            const result = await api<{ dev_otp?: string | null }>("/api/v1/auth/resend-otp", { method: "POST", body: JSON.stringify({ email, purpose: "verify" }) });
             setCode("");
-            toast(t("codeSent"));
+            if (result.dev_otp) setDevOtp(result.dev_otp);
+            toast(result.dev_otp ? t("devOtp") : t("codeSent"));
           } catch (error) {
             toast(authMessage(error, t("loading"), t("serverDown"), t("emailFailed")), "bad");
           }
@@ -344,9 +356,9 @@ export function ForgotPage() {
         onSubmit={async (event) => {
           event.preventDefault();
           try {
-            await api("/api/v1/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
-            toast(t("codeSent"));
-            navigate(`/reset-password?email=${encodeURIComponent(email)}`);
+            const result = await api<{ dev_otp?: string | null }>("/api/v1/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
+            toast(result.dev_otp ? t("devOtp") : t("codeSent"));
+            navigate(`/reset-password?email=${encodeURIComponent(email)}`, { state: { devOtp: result.dev_otp || "" } });
           } catch (error) {
             toast(authMessage(error, t("loading"), t("serverDown"), t("emailFailed")), "bad");
           }
@@ -365,13 +377,16 @@ export function ResetPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const toast = useToast();
+  const location = useLocation();
   const [email, setEmail] = useState(params.get("email") || "");
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
+  const devOtp = (location.state as { devOtp?: string } | null)?.devOtp || "";
   return (
     <AuthFrame>
       <h1 className="text-4xl font-extrabold">{t("resetTitle")}</h1>
       <p className="mt-2 text-mist">{t("resetLead")}</p>
+      {devOtp ? <p className="mt-4 rounded-2xl bg-sand px-4 py-3 text-sm">{t("devOtp")} <span className="font-extrabold tracking-[0.3em]">{devOtp}</span></p> : null}
       <form
         className="mt-8 space-y-4"
         onSubmit={async (event) => {

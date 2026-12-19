@@ -31,6 +31,7 @@ class PatientOnboarding(BaseModel):
 
 
 class DoctorOnboarding(BaseModel):
+    professional_type: str = "physical_therapist"
     medical_title: str = Field(min_length=2, max_length=120)
     specialization: str = Field(min_length=2, max_length=160)
     years_of_experience: int = Field(ge=0, le=80)
@@ -71,6 +72,8 @@ class RegisterRequest(BaseModel):
         payload = {"patient": self.patient, "doctor": self.doctor, "guardian": self.guardian}[self.role]
         if payload is None:
             raise ValueError(f"{self.role} details are required")
+        if self.role == "doctor" and self.doctor and self.doctor.professional_type not in {"physical_therapist", "physician"}:
+            raise ValueError("professional_type must be physical_therapist or physician")
         return self
 
 
@@ -118,6 +121,7 @@ class TokenPair(BaseModel):
 class MessageResponse(BaseModel):
     message: str
     code: str | None = None
+    dev_otp: str | None = None
 
 
 class ProfilePatch(BaseModel):
@@ -133,6 +137,11 @@ class ProfilePatch(BaseModel):
     years_of_experience: int | None = Field(default=None, ge=0, le=80)
     relationship_type: str | None = None
     emergency_contact: bool | None = None
+    birth_date: date | None = None
+    gender: str | None = None
+    national_id: str | None = Field(default=None, max_length=64)
+    professional_type: str | None = None
+    is_available: bool | None = None
 
 
 class PasswordChangeRequest(BaseModel):
@@ -167,6 +176,11 @@ class GuardianLinkRequest(BaseModel):
 class BanRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
     lifts_at: datetime | None = None
+
+
+class PolicyPublish(BaseModel):
+    version: str = Field(min_length=1, max_length=40)
+    content: str = Field(min_length=8, max_length=20000)
 
 
 class LicenseDecision(BaseModel):
@@ -217,3 +231,4 @@ class LinkPublic(BaseModel):
     patient_name: str | None = None
     guardian_name: str | None = None
     relationship_type: str | None = None
+    account_status: str | None = None

@@ -1,6 +1,7 @@
+import hashlib
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,6 +10,7 @@ from app.core.errors import AppError
 from app.core.security import hash_password, verify_password
 from app.models import (
     AdminProfile,
+    AuditLogEntry,
     AuthToken,
     CareEpisode,
     CommunityShareConsent,
@@ -24,6 +26,7 @@ from app.models import (
     PatientProfile,
     Role,
     SpecialtyExpertise,
+    StoredFile,
     User,
     UserBanRecord,
     UserNotificationState,
@@ -55,6 +58,24 @@ async def update_profile(session: AsyncSession, user: User, data) -> dict:
 
     patient = await session.scalar(select(PatientProfile).where(PatientProfile.user_id == user.user_id))
     if patient:
+        if data.birth_date is not None:
+            patient.birth_date = data.birth_date
+        if data.gender is not None:
+            if data.gender not in {"female", "male", "undisclosed"}:
+                raise AppError("invalid_gender", 422, "Gender must be female, male, or undisclosed.")
+            patient.gender = data.gender
+        if data.national_id is not None:
+            cleaned = data.national_id.strip() or None
+            if cleaned:
+                taken = await session.scalar(
+                    select(PatientProfile).where(
+                        PatientProfile.national_id == cleaned,
+                        PatientProfile.patient_id != patient.patient_id,
+                    )
+                )
+                if taken:
+                    raise AppError("national_id_taken", 409, "This national id is already registered.")
+            patient.national_id = cleaned
         if data.occupation is not None:
             patient.occupation = data.occupation
         if data.work_posture_notes is not None:
@@ -64,6 +85,14 @@ async def update_profile(session: AsyncSession, user: User, data) -> dict:
 
     doctor = await session.scalar(select(DoctorProfile).where(DoctorProfile.user_id == user.user_id))
     if doctor:
+        if data.professional_type is not None:
+            if data.professional_type not in {"physical_therapist", "physician"}:
+                raise AppError("invalid_practice", 422, "Practice type must be physical therapist or physician.")
+            doctor.professional_type = data.professional_type
+        if data.is_available is not None:
+            if data.is_available and not doctor.is_verified:
+                raise AppError("not_verified", 403, "Availability opens after the license is approved.")
+            doctor.is_available = data.is_available
         if data.medical_title is not None:
             doctor.medical_title = data.medical_title
         if data.clinic_name is not None:
@@ -94,16 +123,34 @@ async def change_password(session: AsyncSession, user: User, current: str, new_p
     if not user.password_hash or not verify_password(current, user.password_hash):
         raise AppError("invalid_password", 400, "Current password is incorrect.")
     user.password_hash = hash_password(new_password)
+    await session.execute(
+        update(AuthToken).where(AuthToken.user_id == user.user_id, AuthToken.token_type == "refresh").values(revoked=True)
+    )
+    await session.execute(
+        update(LoginSession)
+        .where(LoginSession.user_id == user.user_id, LoginSession.status == "active")
+        .values(status="ended", ended_at=_now())
+    )
     await session.commit()
 
 
 # يخزّن صورة الحساب ويربطها بالمستخدم.
-async def save_avatar(session: AsyncSession, user: User, filename: str, data: bytes, content_type: str) -> dict:
-    if content_type not in {"image/jpeg", "image/png", "image/webp"}:
+def _image_kind(data: bytes) -> str | None:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+async def save_avatar(session: AsyncSession, user: User, data: bytes) -> dict:
+    kind = _image_kind(data)
+    if kind is None:
         raise AppError("invalid_file", 400, "Avatar must be a JPEG, PNG, or WebP image.")
-    if len(data) > 2_000_000:
-        raise AppError("file_too_large", 400, "Avatar must be smaller than 2 MB.")
-    user.avatar_uri = storage.save_bytes("avatars", filename, data, content_type)
+    extension = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[kind]
+    user.avatar_uri = storage.save_bytes("avatars", f"avatar.{extension}", data, kind)
     await session.commit()
     profile = await build_profile(session, user)
     return public_user(user, profile)
@@ -158,6 +205,15 @@ async def update_preferences(session: AsyncSession, user: User, data) -> dict:
                 consent.revoked_at = None
             else:
                 consent.revoked_at = now
+        session.add(
+            AuditLogEntry(
+                actor_user_id=user.user_id,
+                action_type="community_share_on" if data.community_share_enabled else "community_share_off",
+                entity_name="CommunityShareConsent",
+                details="anonymized",
+                occurred_at=now,
+            )
+        )
     await session.commit()
     return await build_profile(session, user)
 
@@ -276,7 +332,7 @@ async def list_links(session: AsyncSession, user: User) -> list[dict]:
                 .order_by(PatientGuardianLink.requested_at.desc())
             )
             for link, profile, guardian_user in rows.all():
-                items.append(_link_dict(link, patient_name=user.full_name, guardian_name=guardian_user.full_name, relationship=profile.relationship_type))
+                items.append(_link_dict(link, patient_name=user.full_name, guardian_name=guardian_user.full_name, relationship=profile.relationship_type, account_status=guardian_user.account_status))
     if "guardian" in codes:
         guardian = await session.scalar(select(GuardianProfile).where(GuardianProfile.user_id == user.user_id))
         if guardian:
@@ -289,13 +345,13 @@ async def list_links(session: AsyncSession, user: User) -> list[dict]:
             )
             for link, _patient, patient_user in rows.all():
                 items.append(
-                    _link_dict(link, patient_name=patient_user.full_name, guardian_name=user.full_name, relationship=guardian.relationship_type)
+                    _link_dict(link, patient_name=patient_user.full_name, guardian_name=user.full_name, relationship=guardian.relationship_type, account_status=patient_user.account_status)
                 )
     return items
 
 
 # يرتّب بيانات طلب الربط لعرضها في الواجهة.
-def _link_dict(link, patient_name, guardian_name, relationship) -> dict:
+def _link_dict(link, patient_name, guardian_name, relationship, account_status) -> dict:
     return {
         "link_id": link.link_id,
         "link_status": link.link_status,
@@ -304,20 +360,24 @@ def _link_dict(link, patient_name, guardian_name, relationship) -> dict:
         "patient_name": patient_name,
         "guardian_name": guardian_name,
         "relationship_type": relationship,
+        "account_status": account_status,
     }
 
 
 # يحفظ موافقة المريض أو رفضه ويخبر الوصي.
 async def decide_link(session: AsyncSession, user: User, link_id: uuid.UUID, decision: str) -> dict:
-    if decision not in {"approved", "rejected"}:
-        raise AppError("invalid_decision", 422, "Decision must be approved or rejected.")
+    if decision not in {"approved", "rejected", "revoked"}:
+        raise AppError("invalid_decision", 422, "Decision must be approved, rejected, or revoked.")
     patient = await session.scalar(select(PatientProfile).where(PatientProfile.user_id == user.user_id))
     if patient is None:
         raise AppError("not_patient", 403, "Only the patient can decide a guardian link.")
     link = await session.get(PatientGuardianLink, link_id)
     if link is None or link.patient_id != patient.patient_id:
         raise AppError("not_found", 404, "Link request was not found.")
-    if link.link_status != "pending":
+    if decision == "revoked":
+        if link.link_status != "approved":
+            raise AppError("already_decided", 409, "Only an approved link can be revoked.")
+    elif link.link_status != "pending":
         raise AppError("already_decided", 409, "This request was already decided.")
     link.link_status = decision
     if decision == "approved":
@@ -326,18 +386,23 @@ async def decide_link(session: AsyncSession, user: User, link_id: uuid.UUID, dec
     guardian_user = await session.get(User, profile.user_id) if profile else None
     if guardian_user:
         locale = guardian_user.preferred_locale or "ar"
-        approved = decision == "approved"
-        title = ("تمت الموافقة على الربط" if approved else "تم رفض طلب الربط") if locale == "ar" else (
-            "Link approved" if approved else "Link declined"
-        )
-        body = (
-            f"{user.full_name} {'وافق على' if approved else 'رفض'} طلب المتابعة."
-            if locale == "ar"
-            else f"{user.full_name} {'approved' if approved else 'declined'} the follow request."
-        )
+        if locale == "ar":
+            title = {"approved": "تمت الموافقة على الربط", "rejected": "تم رفض طلب الربط", "revoked": "أُلغي الربط"}[decision]
+            verb = {"approved": "وافق على", "rejected": "رفض", "revoked": "ألغى"}[decision]
+            body = f"{user.full_name} {verb} طلب المتابعة."
+        else:
+            title = {"approved": "Link approved", "rejected": "Link declined", "revoked": "Link revoked"}[decision]
+            verb = {"approved": "approved", "rejected": "declined", "revoked": "revoked"}[decision]
+            body = f"{user.full_name} {verb} the follow request."
         await notify_user(session, guardian_user.user_id, title, body, "guardian_link_decision", str(link.link_id))
     await session.commit()
-    return _link_dict(link, user.full_name, guardian_user.full_name if guardian_user else None, profile.relationship_type if profile else None)
+    return _link_dict(
+        link,
+        user.full_name,
+        guardian_user.full_name if guardian_user else None,
+        profile.relationship_type if profile else None,
+        guardian_user.account_status if guardian_user else None,
+    )
 
 
 # يبحث في الحسابات لشاشة المدير.
@@ -396,6 +461,94 @@ async def unban_user(session: AsyncSession, user_id: uuid.UUID) -> None:
     await session.commit()
 
 
+# يحفظ ملف الترخيص ويرسله للمراجعة، ويسمح بإعادة الإرسال بعد الرفض أو الانتهاء.
+async def submit_license(
+    session: AsyncSession,
+    user: User,
+    license_number: str,
+    issuing_authority: str,
+    issue_date: date,
+    expiry_date: date,
+    filename: str,
+    data: bytes,
+) -> dict:
+    if expiry_date < issue_date or expiry_date < _now().date():
+        raise AppError("invalid_license_dates", 422, "The license must expire after it was issued, and not in the past.")
+    if not data.startswith(b"%PDF"):
+        raise AppError("invalid_file", 400, "The license file must be a PDF.")
+    doctor = await session.scalar(select(DoctorProfile).where(DoctorProfile.user_id == user.user_id))
+    if doctor is None:
+        raise AppError("not_doctor", 403, "Only a doctor can submit a license.")
+    existing = await session.scalar(
+        select(LicenseCredential)
+        .where(LicenseCredential.doctor_id == doctor.doctor_id)
+        .order_by(LicenseCredential.issue_date.desc().nulls_last())
+    )
+    if existing and existing.status == "approved" and existing.expiry_date and existing.expiry_date >= _now().date():
+        raise AppError("license_locked", 409, "An approved license can be replaced after it expires or is rejected.")
+    taken = await session.scalar(select(LicenseCredential).where(LicenseCredential.license_number == license_number.strip()))
+    if taken and (existing is None or taken.license_id != existing.license_id):
+        raise AppError("license_taken", 409, "This license number is already registered.")
+    uri = storage.save_bytes("licenses", filename if filename.lower().endswith(".pdf") else "license.pdf", data, "application/pdf")
+    session.add(
+        StoredFile(
+            uploader_user_id=user.user_id,
+            mime_type="application/pdf",
+            storage_uri=uri,
+            checksum=hashlib.sha256(data).hexdigest(),
+            scan_status="unchecked",
+            uploaded_at=_now(),
+        )
+    )
+    if existing is None:
+        existing = LicenseCredential(doctor_id=doctor.doctor_id)
+        session.add(existing)
+    existing.license_number = license_number.strip()
+    existing.issuing_authority = issuing_authority.strip()
+    existing.issue_date = issue_date
+    existing.expiry_date = expiry_date
+    existing.document_uri = uri
+    existing.status = "pending"
+    doctor.is_verified = False
+    doctor.is_available = False
+    admins = await session.scalars(
+        select(User).join(UserRole, UserRole.user_id == User.user_id).join(Role, Role.role_id == UserRole.role_id).where(Role.role_code == "admin")
+    )
+    for admin in admins:
+        await notify_user(
+            session,
+            admin.user_id,
+            "ترخيص بانتظار المراجعة",
+            f"{user.full_name} أرسل وثيقة الترخيص.",
+            "license_submitted",
+            str(doctor.doctor_id),
+        )
+    await session.commit()
+    profile = await build_profile(session, user)
+    return public_user(user, profile)
+
+
+# يقرأ وثيقة الترخيص للطبيب صاحبها أو للمدير.
+async def read_license_document(session: AsyncSession, actor: User, license_id: uuid.UUID | None, own: bool) -> bytes:
+    if own:
+        doctor = await session.scalar(select(DoctorProfile).where(DoctorProfile.user_id == actor.user_id))
+        if doctor is None:
+            raise AppError("not_doctor", 403, "Only a doctor can open this license.")
+        lic = await session.scalar(
+            select(LicenseCredential)
+            .where(LicenseCredential.doctor_id == doctor.doctor_id)
+            .order_by(LicenseCredential.issue_date.desc().nulls_last())
+        )
+    else:
+        lic = await session.get(LicenseCredential, license_id) if license_id else None
+    if lic is None or not lic.document_uri:
+        raise AppError("not_found", 404, "License document was not found.")
+    try:
+        return storage.read_bytes(lic.document_uri)
+    except FileNotFoundError as exc:
+        raise AppError("not_found", 404, "License document was not found.") from exc
+
+
 # يجمع التراخيص التي لم تُراجع بعد.
 async def pending_licenses(session: AsyncSession) -> list[dict]:
     rows = await session.execute(
@@ -413,6 +566,7 @@ async def pending_licenses(session: AsyncSession) -> list[dict]:
             "issue_date": lic.issue_date,
             "expiry_date": lic.expiry_date,
             "status": lic.status,
+            "has_document": bool(lic.document_uri),
             "doctor_name": user.full_name,
             "email": user.email,
             "medical_title": doctor.medical_title,
@@ -426,6 +580,8 @@ async def review_license(session: AsyncSession, actor: User, license_id: uuid.UU
     if decision not in {"approved", "rejected"}:
         raise AppError("invalid_decision", 422, "Decision must be approved or rejected.")
     lic = await session.get(LicenseCredential, license_id)
+    if lic and decision == "approved" and (not lic.document_uri or lic.expiry_date is None):
+        raise AppError("document_required", 422, "Approve a license only when the PDF and expiry date are on file.")
     if lic is None:
         raise AppError("not_found", 404, "License was not found.")
     admin = await session.scalar(select(AdminProfile).where(AdminProfile.user_id == actor.user_id))

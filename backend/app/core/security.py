@@ -42,11 +42,12 @@ def otp_matches(raw: str, digest: str) -> bool:
 
 
 # يصدر رمز دخول قصير العمر يحمل هوية المستخدم وأدواره.
-def create_access_token(user_id: uuid.UUID, roles: list[str]) -> str:
+def create_access_token(user_id: uuid.UUID, roles: list[str], session_id: uuid.UUID) -> str:
     settings = get_settings()
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
+        "sid": str(session_id),
         "roles": roles,
         "type": "access",
         "iat": int(now.timestamp()),

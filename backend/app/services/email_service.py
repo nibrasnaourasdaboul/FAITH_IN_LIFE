@@ -35,20 +35,25 @@ def _send_sync(recipient: str, subject: str, text: str, html: str) -> None:
 
 
 # يرسل الرسالة في خيط منفصل ويتوقف إذا رفض جيميل الإرسال.
-async def send_email(recipient: str, subject: str, text: str, html: str) -> None:
+# في التطوير بلا SMTP يُعاد الرمز داخل الاستجابة بدل إيقاف التسجيل.
+async def send_email(recipient: str, subject: str, text: str, html: str) -> str:
     settings = get_settings()
     if not settings.smtp_host or not settings.smtp_user or not settings.smtp_password:
-        logger.warning("SMTP is not configured. No email was sent to %s.", recipient)
-        raise AppError(
-            "email_not_configured",
-            503,
-            "The verification email could not be sent because Gmail is not connected.",
-        )
+        if settings.environment != "development":
+            logger.warning("SMTP is not configured. No email was sent to %s.", recipient)
+            raise AppError(
+                "email_not_configured",
+                503,
+                "The verification email could not be sent because Gmail is not connected.",
+            )
+        logger.warning("SMTP is not configured. The code will be returned to the verification page for %s.", recipient)
+        return "dev"
     try:
         await asyncio.to_thread(_send_sync, recipient, subject, text, html)
     except Exception as exc:
         logger.exception("SMTP delivery to %s failed", recipient)
         raise AppError("email_failed", 502, "Gmail refused the verification email.") from exc
+    return "smtp"
 
 
 # يجهّز نص رسالة رمز التحقق بالعربية أو الإنجليزية.
@@ -80,6 +85,6 @@ def otp_copy(locale: str, purpose: str, code: str) -> tuple[str, str, str]:
 
 
 # يرسل رمز التحقق أو الاستعادة إلى بريد المستخدم.
-async def send_otp(recipient: str, locale: str, purpose: str, code: str) -> None:
+async def send_otp(recipient: str, locale: str, purpose: str, code: str) -> str:
     subject, text, html = otp_copy(locale, purpose, code)
-    await send_email(recipient, subject, text, html)
+    return await send_email(recipient, subject, text, html)

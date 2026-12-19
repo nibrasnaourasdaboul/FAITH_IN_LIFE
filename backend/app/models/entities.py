@@ -1,8 +1,9 @@
-"""SQLAlchemy models generated from FAITH in LIFE Diagrams/ERD ER Diagram/FAITH_in_LIFE_ERD.dbml.
+"""SQLAlchemy models generated from final FAITH_in_LIFE_grouped.dbml.
 
 Do not edit by hand. Regenerate with backend/scripts/generate_models.py.
 User gains email verification, locale, and avatar fields required by the
-account-management flows. EmbeddingIndex.embedding is JSON because
+account-management flows. LoginSession.device_info is Text so a long browser
+string can sit beside the refresh hash. EmbeddingIndex.embedding is JSON because
 pgvector is not installed on this PostgreSQL server.
 """
 
@@ -88,7 +89,7 @@ class LoginSession(Base):
 
     session_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4, nullable=False, index=True)
     user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=True, index=True)
-    device_info: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    device_info: Mapped[str | None] = mapped_column(Text, nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str | None] = mapped_column(String(255), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -124,7 +125,7 @@ class PatientProfile(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.user_id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
     birth_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     gender: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    national_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    national_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True)
     occupation: Mapped[str | None] = mapped_column(String(255), nullable=True)
     work_posture_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     primary_language: Mapped[str | None] = mapped_column(String(255), nullable=True)

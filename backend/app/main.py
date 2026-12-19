@@ -1,11 +1,8 @@
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
-
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 
 from app.api.router import api_router
 from app.core.config import get_settings
@@ -32,7 +29,7 @@ async def lifespan(_: FastAPI):
     await close_redis()
 
 
-# ينشئ تطبيق  FastAPI مع المسارات والوسائط ومعالج الأخطاء.
+# ينشئ تطبيق فاست إي بي آي مع المسارات والوسائط ومعالج الأخطاء.
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
@@ -50,9 +47,6 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=exc.status_code, content={"detail": {"code": exc.code, "message": exc.message}})
 
     app.include_router(api_router, prefix=settings.api_prefix)
-    avatar_dir = Path(settings.storage_root) / "avatars"
-    avatar_dir.mkdir(parents=True, exist_ok=True)
-    app.mount("/media/avatars", StaticFiles(directory=avatar_dir), name="avatars")
     return app
 
 
