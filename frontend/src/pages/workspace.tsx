@@ -47,6 +47,7 @@ export function DoctorLayout() {
   const items = [
     { to: "/app/doctor", label: t("overview"), icon: <Home size={18} />, end: true },
     { to: "/app/doctor/patients", label: t("patients"), icon: <Users size={18} /> },
+    { to: "/app/doctor/appointments", label: t("appointments"), icon: <Calendar size={18} /> },
     { to: "/app/doctor/motion", label: t("motion"), icon: <LayoutDashboard size={18} /> },
     { to: "/app/doctor/community", label: t("community"), icon: <Users size={18} /> },
     { to: "/app/doctor/knowledge", label: t("knowledge"), icon: <FolderHeart size={18} /> },
@@ -62,6 +63,7 @@ export function GuardianLayout() {
     { to: "/app/guardian", label: t("overview"), icon: <Home size={18} />, end: true },
     { to: "/app/guardian/reports", label: t("reports"), icon: <FolderHeart size={18} /> },
     { to: "/app/guardian/alerts", label: t("alerts"), icon: <Bell size={18} /> },
+    { to: "/app/guardian/chat", label: t("chat"), icon: <MessageCircle size={18} /> },
     { to: "/app/guardian/session", label: t("watch"), icon: <Calendar size={18} /> },
   ];
   return <AppShell items={items} settingsTo="/app/guardian/settings"><Outlet /></AppShell>;
@@ -75,6 +77,7 @@ export function AdminLayout() {
     { to: "/app/admin/users", label: t("users"), icon: <Users size={18} /> },
     { to: "/app/admin/licenses", label: t("licenses"), icon: <Shield size={18} /> },
     { to: "/app/admin/policies", label: t("policies"), icon: <Shield size={18} /> },
+    { to: "/app/admin/cases", label: t("assignCases"), icon: <Users size={18} /> },
   ];
   return <AppShell items={items} settingsTo="/app/admin/settings"><Outlet /></AppShell>;
 }
@@ -135,13 +138,18 @@ export function DoctorHome() {
   const { t } = useTranslation();
   const user = useAuth((state) => state.user);
   const verified = Boolean(user?.profile.is_verified);
+  const queue = useQuery({
+    queryKey: ["doctor-queue"],
+    queryFn: () => api<{ episode_id: string }[]>("/api/v1/diagnosis/queue"),
+  });
+  const waiting = queue.data?.length ?? 0;
   return (
     <div>
       <PageTitle kicker={t(greetingKey())} title={`${t(greetingKey())}، ${user?.full_name || ""}`} body={t("doctorHello")} />
       {!verified ? <p className="mb-4 rounded-2xl bg-sand px-4 py-3 text-sm font-semibold text-teal">{t("licensePending")}</p> : <p className="mb-4 text-sm font-semibold text-teal">{t("licenseApproved")}</p>}
       <div className="grid gap-4 md:grid-cols-3">
         {[
-          [t("patients"), "0", t("assigned")],
+          [t("patients"), String(waiting), t("assigned")],
           [t("motion"), "0", t("reviews")],
           [t("comfort"), "—", t("noSessionsYet")],
         ].map(([label, value, hint]) => (

@@ -20,22 +20,22 @@ ROLE_PERMISSIONS = {
     "patient": {
         "name": "Patient",
         "description": "Person receiving remote rehabilitation",
-        "permissions": ["profile.self", "guardian.review", "consents.manage"],
+        "permissions": ["profile.self", "guardian.review", "consents.manage", "records.write", "records.read", "chat.use", "reports.read"],
     },
     "doctor": {
         "name": "Physical therapist / doctor",
         "description": "Clinician who assesses, prescribes, and follows care",
-        "permissions": ["profile.self", "patients.read", "license.submit", "consents.manage"],
+        "permissions": ["profile.self", "patients.read", "license.submit", "consents.manage", "records.read", "diagnosis.review", "chat.use", "reports.read"],
     },
     "guardian": {
         "name": "Guardian",
         "description": "Family member or guardian linked to a patient",
-        "permissions": ["profile.self", "guardian.link", "consents.manage"],
+        "permissions": ["profile.self", "guardian.link", "consents.manage", "records.read", "chat.use", "reports.read"],
     },
     "admin": {
         "name": "Administrator",
         "description": "Operates governance, licenses, and account safety",
-        "permissions": ["profile.self", "accounts.manage", "licenses.review", "audit.read", "consents.manage"],
+        "permissions": ["profile.self", "accounts.manage", "licenses.review", "audit.read", "consents.manage", "records.read", "cases.assign", "reports.read"],
     },
 }
 
@@ -49,6 +49,12 @@ PERMISSIONS = {
     "accounts.manage": "Suspend, restore, and review accounts",
     "licenses.review": "Approve or reject clinician licenses",
     "audit.read": "Read audit and access logs",
+    "records.write": "Enter and update a medical record",
+    "records.read": "Read a medical record the person is allowed to see",
+    "diagnosis.review": "Approve or modify an AI impression",
+    "cases.assign": "Assign or change the physician on a case",
+    "chat.use": "Use secure clinical chat",
+    "reports.read": "Read an intelligent medical report",
 }
 
 
@@ -148,4 +154,7 @@ async def seed(session: AsyncSession) -> None:
                     accepted_at=now,
                 )
             )
+    from app.db.seed_clinical import seed_demo
+
+    await seed_demo(session)
     await session.commit()

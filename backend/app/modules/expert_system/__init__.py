@@ -6,6 +6,8 @@ Rule authoring stays in the governance tables until this module is approved.
 
 
 class ClinicalExpertService:
-    # مكان مخصص لاحقاً لتقييم الحالة بقواعد الخبرة.
-    def evaluate(self, facts: dict) -> list[dict]:
-        raise NotImplementedError("The expert system is not enabled yet.")
+    # يقيّم قواعد الخبرة الاختيارية على حقائق الحالة.
+    def evaluate(self, facts: dict, proposal: dict | None = None, enabled: bool = True) -> list[dict]:
+        from app.modules.expert_system.engine import evaluate_rules
+
+        return evaluate_rules(facts, proposal or {}, enabled=enabled)

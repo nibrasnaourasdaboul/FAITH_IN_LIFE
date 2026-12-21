@@ -18,9 +18,9 @@ import {
   ModulePage,
   PatientHome,
   PatientLayout,
-  PatientsPage,
   SettingsPage,
 } from "@/pages/workspace";
+import { AdminCasesPage, AlertsPage, AppointmentsPage, ChatPage, DoctorCasesPage, DoctorSchedulePage, RecordPage, ReportsPage } from "@/pages/clinical";
 
 // يستعيد جلسة المستخدم المحفوظة عند فتح التطبيق.
 function Boot() {
@@ -60,27 +60,29 @@ export function App() {
 
         <Route path="/app/patient" element={<Protected roles={["patient"]}><PatientLayout /></Protected>}>
           <Route index element={<PatientHome />} />
-          <Route path="record" element={<ModulePage title="record" />} />
+          <Route path="record" element={<RecordPage />} />
           <Route path="plan" element={<ModulePage title="plan" />} />
           <Route path="sessions" element={<ModulePage title="sessions" />} />
           <Route path="exercises" element={<ModulePage title="exercises" />} />
-          <Route path="appointments" element={<ModulePage title="appointments" />} />
-          <Route path="chat" element={<ModulePage title="chat" />} />
+          <Route path="appointments" element={<AppointmentsPage />} />
+          <Route path="chat" element={<ChatPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
         <Route path="/app/doctor" element={<Protected roles={["doctor"]}><DoctorLayout /></Protected>}>
           <Route index element={<DoctorHome />} />
-          <Route path="patients" element={<PatientsPage />} />
+          <Route path="patients" element={<DoctorCasesPage />} />
+          <Route path="appointments" element={<DoctorSchedulePage />} />
           <Route path="motion" element={<ModulePage title="motion" />} />
           <Route path="community" element={<ModulePage title="community" />} />
           <Route path="knowledge" element={<ModulePage title="knowledge" />} />
-          <Route path="chats" element={<ModulePage title="chats" />} />
+          <Route path="chats" element={<ChatPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
         <Route path="/app/guardian" element={<Protected roles={["guardian"]}><GuardianLayout /></Protected>}>
           <Route index element={<GuardianHome />} />
-          <Route path="reports" element={<ModulePage title="reports" />} />
-          <Route path="alerts" element={<ModulePage title="alerts" />} />
+          <Route path="reports" element={<ReportsPage />} />
+          <Route path="alerts" element={<AlertsPage />} />
+          <Route path="chat" element={<ChatPage />} />
           <Route path="session" element={<ModulePage title="watch" />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
@@ -89,6 +91,7 @@ export function App() {
           <Route path="users" element={<AdminUsersPage />} />
           <Route path="licenses" element={<AdminLicensesPage />} />
           <Route path="policies" element={<AdminPoliciesPage />} />
+          <Route path="cases" element={<AdminCasesPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
         <Route path="/app" element={<Navigate to="/" replace />} />

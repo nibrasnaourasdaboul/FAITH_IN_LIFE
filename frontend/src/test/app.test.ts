@@ -17,6 +17,9 @@ describe("application labels and routes", () => {
     const arabic = readFileSync(resolve("src/i18n/ar.json"), "utf8");
     expect(english).toContain('"roleCare": "Guardian"');
     expect(arabic).toContain('"roleCare": "الوصي"');
+    expect(english).toContain('"recordBody"');
+    expect(arabic).toContain('"recordBody"');
+    expect(arabic).toContain("التقرير الذكي متاح بالعربية والإنجليزية");
     expect(english.toLowerCase()).not.toContain("caregiver");
     expect(arabic).not.toContain("ولي الرعاية");
   });

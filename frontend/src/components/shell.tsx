@@ -136,6 +136,20 @@ export function AppShell({
       .then(setNotices)
       .catch(() => setNotices([]));
   }, [user]);
+  useEffect(() => {
+    if (!user) return;
+    let stopped = false;
+    const beat = () => {
+      if (!stopped) void api("/api/v1/chat/presence", { method: "POST" }).catch(() => undefined);
+    };
+    beat();
+    const timer = window.setInterval(beat, 15000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      void api("/api/v1/chat/presence/leave", { method: "POST" }).catch(() => undefined);
+    };
+  }, [user]);
   const locale = i18n.language.startsWith("en") ? "en" : "ar";
   const dateLabel = new Intl.DateTimeFormat(locale, { weekday: "long", day: "numeric", month: "long" }).format(new Date());
 
