@@ -170,9 +170,10 @@ def test_patient_and_guardian_chats_stay_separate(client):
     away = client.post("/api/v1/chat/presence/leave", headers=_auth(doctor["access_token"]))
     assert away.status_code == 200
     conversation_id = patient_chat.json()["conversation_id"]
+    receipt_text = f"Receipt check {uuid.uuid4().hex[:8]}"
     sent = client.post(
         f"/api/v1/chat/conversations/{conversation_id}/messages",
-        json={"content": "Receipt check from the patient."},
+        json={"content": receipt_text},
         headers=_auth(patient["access_token"]),
     )
     assert sent.status_code == 201, sent.text
@@ -180,14 +181,14 @@ def test_patient_and_guardian_chats_stay_separate(client):
     online = client.post("/api/v1/chat/presence", headers=_auth(doctor["access_token"]))
     assert online.status_code == 200
     delivered = client.get(f"/api/v1/chat/conversations/{conversation_id}/messages", headers=_auth(patient["access_token"]))
-    mine = next(row for row in delivered.json() if row["content"] == "Receipt check from the patient.")
+    mine = next(row for row in delivered.json() if row["content"] == receipt_text)
     assert mine["receipt"] == "delivered"
     assert mine["sender_name"]
     assert mine["sent_at"]
     read = client.get(f"/api/v1/chat/conversations/{conversation_id}/messages", headers=_auth(doctor["access_token"]))
     assert read.status_code == 200
     after = client.get(f"/api/v1/chat/conversations/{conversation_id}/messages", headers=_auth(patient["access_token"]))
-    seen = next(row for row in after.json() if row["content"] == "Receipt check from the patient.")
+    seen = next(row for row in after.json() if row["content"] == receipt_text)
     assert seen["receipt"] == "read"
 
 
@@ -227,7 +228,7 @@ def test_patient_books_and_doctor_can_confirm_or_move(client, monkeypatch):
     chosen = client.post(f"/api/v1/records/episodes/{episode_id}/doctor", json={"doctor_id": doctor_id}, headers=_auth(token))
     assert chosen.status_code == 200, chosen.text
     doctor = _login(client, "nader.otaibi@faithinlife.local", "Demo!2026")
-    start = (datetime.now(timezone.utc) + timedelta(days=4)).replace(minute=0, second=0, microsecond=0)
+    start = (datetime.now(timezone.utc) + timedelta(days=4, minutes=uuid.uuid4().int % (20 * 24 * 60))).replace(second=0, microsecond=0)
     end = start + timedelta(minutes=30)
     slot = client.post(
         "/api/v1/appointments/slots",
@@ -257,9 +258,89 @@ def test_patient_books_and_doctor_can_confirm_or_move(client, monkeypatch):
         headers=_auth(doctor["access_token"]),
     )
     assert moved.status_code == 200, moved.text
-    assert moved.json()["status"] == "rescheduled"
+    assert moved.json()["status"] == "awaiting_agreement"
+    agreed = client.post(f"/api/v1/appointments/{booked.json()['appointment_id']}/confirm", headers=_auth(token))
+    assert agreed.status_code == 200, agreed.text
+    assert agreed.json()["status"] == "confirmed"
     patient_notes = client.get("/api/v1/users/me/notifications", headers=_auth(token))
     assert any(item["kind"] == "appointment_update" for item in patient_notes.json())
+
+
+def test_guardian_sees_the_visit_and_a_confirmed_time_cannot_be_booked_twice(client, monkeypatch):
+    patient = _login(client, "salma.ahmad@faithinlife.local", "Demo!2026")
+    doctor = _login(client, "nader.otaibi@faithinlife.local", "Demo!2026")
+    guardian = _login(client, "samah.ahmad@faithinlife.local", "Demo!2026")
+    episodes = client.get("/api/v1/records/episodes", headers=_auth(patient["access_token"]))
+    episode_id = next(row["episode_id"] for row in episodes.json() if row.get("doctor_name") and "نادر" in row["doctor_name"])
+    slot = None
+    start = datetime.now(timezone.utc)
+    for attempt in range(8):
+        start = (datetime.now(timezone.utc) + timedelta(hours=6, minutes=attempt * 45 + (uuid.uuid4().int % 20))).replace(second=0, microsecond=0)
+        end = start + timedelta(minutes=30)
+        slot = client.post(
+            "/api/v1/appointments/slots",
+            json={"start": start.isoformat(), "end": end.isoformat()},
+            headers=_auth(doctor["access_token"]),
+        )
+        if slot.status_code == 201:
+            break
+    assert slot is not None and slot.status_code == 201, slot.text if slot else "no slot"
+    offered = client.get(f"/api/v1/appointments/available?episode_id={episode_id}", headers=_auth(guardian["access_token"]))
+    assert offered.status_code == 200, offered.text
+    assert any(item["slot_id"] == slot.json()["slot_id"] and item["bookable"] for item in offered.json())
+    booked = client.post(
+        "/api/v1/appointments",
+        json={"episode_id": episode_id, "slot_id": slot.json()["slot_id"], "reason": "Guardian can see this visit."},
+        headers=_auth(patient["access_token"]),
+    )
+    assert booked.status_code == 201, booked.text
+    held = client.get(f"/api/v1/appointments/available?episode_id={episode_id}", headers=_auth(patient["access_token"]))
+    taken = next(item for item in held.json() if item["slot_id"] == slot.json()["slot_id"])
+    assert taken["status"] == "held"
+    assert taken["bookable"] is False
+    other_token, _email, _password = _patient(client, monkeypatch)
+    other_case = client.post("/api/v1/records/episodes", json=_episode_body(episode_title=f"Second {uuid.uuid4().hex[:6]}"), headers=_auth(other_token))
+    other_episode = other_case.json()["episode_id"]
+    client.post(
+        f"/api/v1/records/episodes/{other_episode}/doctor",
+        json={"doctor_id": other_case.json()["suggested"]["doctor_id"]},
+        headers=_auth(other_token),
+    )
+    duplicate = client.post(
+        "/api/v1/appointments",
+        json={"episode_id": other_episode, "slot_id": slot.json()["slot_id"], "reason": "Trying the same time."},
+        headers=_auth(other_token),
+    )
+    assert duplicate.status_code == 409
+    confirmed = client.post(f"/api/v1/appointments/{booked.json()['appointment_id']}/confirm", headers=_auth(doctor["access_token"]))
+    assert confirmed.status_code == 200
+    red = client.get(f"/api/v1/appointments/available?episode_id={episode_id}", headers=_auth(guardian["access_token"]))
+    blocked = next(item for item in red.json() if item["slot_id"] == slot.json()["slot_id"])
+    assert blocked["status"] == "unavailable"
+    seen = client.get("/api/v1/appointments", headers=_auth(guardian["access_token"]))
+    assert any(item["appointment_id"] == booked.json()["appointment_id"] for item in seen.json())
+    moved_start = start + timedelta(hours=2)
+    moved = client.post(
+        f"/api/v1/appointments/{booked.json()['appointment_id']}/adjust",
+        json={"start": moved_start.isoformat(), "end": (moved_start + timedelta(minutes=30)).isoformat(), "reason": "Clinic delay"},
+        headers=_auth(doctor["access_token"]),
+    )
+    assert moved.json()["status"] == "awaiting_agreement"
+    one = client.post(f"/api/v1/appointments/{booked.json()['appointment_id']}/confirm", headers=_auth(patient["access_token"]))
+    assert one.json()["status"] == "awaiting_agreement"
+    both = client.post(f"/api/v1/appointments/{booked.json()['appointment_id']}/confirm", headers=_auth(guardian["access_token"]))
+    assert both.json()["status"] == "confirmed"
+    cancelled = client.post(
+        f"/api/v1/appointments/{booked.json()['appointment_id']}/cancel",
+        json={"reason": "The patient cannot attend."},
+        headers=_auth(guardian["access_token"]),
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    doctor_notes = client.get("/api/v1/users/me/notifications", headers=_auth(doctor["access_token"]))
+    assert any(item["kind"] == "appointment_cancelled" for item in doctor_notes.json())
+    reminded = client.get("/api/v1/users/me/notifications", headers=_auth(patient["access_token"]))
+    assert any(item["kind"] == "appointment_reminder" for item in reminded.json())
 
 
 def test_unverified_doctor_cannot_sign(client, monkeypatch):

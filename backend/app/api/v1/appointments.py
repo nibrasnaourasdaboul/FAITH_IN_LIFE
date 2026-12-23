@@ -7,7 +7,7 @@ from app.api.deps import require_roles
 from app.core.database import get_db
 from app.core.errors import AppError
 from app.models import User
-from app.schemas.clinical import AdjustIn, BookingIn, SlotIn
+from app.schemas.clinical import AdjustIn, BookingIn, CancelIn, SlotIn
 from app.services import appointments
 
 router = APIRouter(prefix="/appointments", tags=["appointments"])
@@ -24,7 +24,10 @@ async def mine(
     user: User = Depends(require_roles("patient", "doctor", "guardian")),
     session: AsyncSession = Depends(get_db),
 ):
-    return await appointments.list_appointments(session, user)
+    await appointments.send_due_reminders(session)
+    rows = await appointments.list_appointments(session, user)
+    await session.commit()
+    return rows
 
 
 @router.get("/slots")
@@ -52,7 +55,7 @@ async def add_slot(
 @router.get("/available")
 async def available(
     episode_id: uuid.UUID,
-    user: User = Depends(require_roles("patient")),
+    user: User = Depends(require_roles("patient", "guardian")),
     session: AsyncSession = Depends(get_db),
 ):
     try:
@@ -64,7 +67,7 @@ async def available(
 @router.post("", status_code=201)
 async def book(
     payload: BookingIn,
-    user: User = Depends(require_roles("patient")),
+    user: User = Depends(require_roles("patient", "guardian")),
     session: AsyncSession = Depends(get_db),
 ):
     try:
@@ -78,7 +81,7 @@ async def book(
 @router.post("/{appointment_id}/confirm")
 async def confirm(
     appointment_id: uuid.UUID,
-    user: User = Depends(require_roles("doctor")),
+    user: User = Depends(require_roles("patient", "doctor", "guardian")),
     session: AsyncSession = Depends(get_db),
 ):
     try:
@@ -93,11 +96,26 @@ async def confirm(
 async def adjust(
     appointment_id: uuid.UUID,
     payload: AdjustIn,
-    user: User = Depends(require_roles("doctor")),
+    user: User = Depends(require_roles("patient", "doctor", "guardian")),
     session: AsyncSession = Depends(get_db),
 ):
     try:
         result = await appointments.adjust(session, user, appointment_id, payload.start, payload.end, payload.reason)
+        await session.commit()
+        return result
+    except AppError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/{appointment_id}/cancel")
+async def cancel(
+    appointment_id: uuid.UUID,
+    payload: CancelIn,
+    user: User = Depends(require_roles("patient", "doctor", "guardian")),
+    session: AsyncSession = Depends(get_db),
+):
+    try:
+        result = await appointments.cancel(session, user, appointment_id, payload.reason)
         await session.commit()
         return result
     except AppError as exc:

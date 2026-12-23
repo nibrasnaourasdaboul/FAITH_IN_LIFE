@@ -36,6 +36,7 @@ export function PatientLayout() {
     { to: "/app/patient/sessions", label: t("sessions"), icon: <Calendar size={18} /> },
     { to: "/app/patient/exercises", label: t("exercises"), icon: <Dumbbell size={18} /> },
     { to: "/app/patient/appointments", label: t("appointments"), icon: <Calendar size={18} /> },
+    { to: "/app/patient/alerts", label: t("alerts"), icon: <Bell size={18} /> },
     { to: "/app/patient/chat", label: t("chat"), icon: <MessageCircle size={18} /> },
   ];
   return <AppShell items={items} settingsTo="/app/patient/settings"><Outlet /></AppShell>;
@@ -48,6 +49,7 @@ export function DoctorLayout() {
     { to: "/app/doctor", label: t("overview"), icon: <Home size={18} />, end: true },
     { to: "/app/doctor/patients", label: t("patients"), icon: <Users size={18} /> },
     { to: "/app/doctor/appointments", label: t("appointments"), icon: <Calendar size={18} /> },
+    { to: "/app/doctor/alerts", label: t("alerts"), icon: <Bell size={18} /> },
     { to: "/app/doctor/motion", label: t("motion"), icon: <LayoutDashboard size={18} /> },
     { to: "/app/doctor/community", label: t("community"), icon: <Users size={18} /> },
     { to: "/app/doctor/knowledge", label: t("knowledge"), icon: <FolderHeart size={18} /> },
@@ -63,6 +65,7 @@ export function GuardianLayout() {
     { to: "/app/guardian", label: t("overview"), icon: <Home size={18} />, end: true },
     { to: "/app/guardian/reports", label: t("reports"), icon: <FolderHeart size={18} /> },
     { to: "/app/guardian/alerts", label: t("alerts"), icon: <Bell size={18} /> },
+    { to: "/app/guardian/appointments", label: t("appointments"), icon: <Calendar size={18} /> },
     { to: "/app/guardian/chat", label: t("chat"), icon: <MessageCircle size={18} /> },
     { to: "/app/guardian/session", label: t("watch"), icon: <Calendar size={18} /> },
   ];

@@ -66,6 +66,10 @@ class AdjustIn(BaseModel):
     reason: str = Field(min_length=2, max_length=500)
 
 
+class CancelIn(BaseModel):
+    reason: str = Field(min_length=2, max_length=500)
+
+
 class AssignIn(BaseModel):
     episode_id: uuid.UUID
     doctor_id: uuid.UUID

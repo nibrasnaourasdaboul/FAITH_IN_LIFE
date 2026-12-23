@@ -476,16 +476,25 @@ export function ReportsPage() {
 
 export function AlertsPage() {
   const { t } = useTranslation();
+  const client = useQueryClient();
   const notes = useQuery({ queryKey: ["notices"], queryFn: () => api<Notice[]>("/api/v1/users/me/notifications") });
   return (
     <div>
-      <PageTitle kicker={t("alerts")} title={t("alerts")} />
+      <PageTitle kicker={t("alerts")} title={t("alerts")} body={t("noticeHint")} />
       <div className="grid gap-3">
         {(notes.data || []).map((note) => (
-          <Card key={note.notification_id}>
+          <button
+            key={note.notification_id}
+            className={`rounded-card p-5 text-start shadow-card ${note.read_flag ? "bg-white" : "bg-sand"}`}
+            onClick={async () => {
+              if (note.read_flag) return;
+              await api(`/api/v1/users/me/notifications/${note.notification_id}/read`, { method: "POST" });
+              await client.invalidateQueries({ queryKey: ["notices"] });
+            }}
+          >
             <p className="font-bold">{note.title}</p>
             <p className="mt-2 leading-7 text-mist">{note.body}</p>
-          </Card>
+          </button>
         ))}
         {(notes.data || []).length === 0 ? <p className="text-mist">{t("noNotices")}</p> : null}
       </div>
@@ -687,7 +696,7 @@ export function AdminCasesPage() {
   );
 }
 
-type SlotRow = { slot_id: string; start: string | null; end: string | null; status: string | null };
+type SlotRow = { slot_id: string; start: string | null; end: string | null; status: string | null; bookable?: boolean };
 type VisitRow = {
   appointment_id: string;
   episode_id: string | null;
@@ -697,6 +706,12 @@ type VisitRow = {
   status: string | null;
   start: string | null;
   end: string | null;
+  proposed_start: string | null;
+  proposed_end: string | null;
+  change_reason: string | null;
+  cancel_reason: string | null;
+  patient_accepted: boolean;
+  guardian_accepted: boolean;
 };
 
 function when(value: string | null) {
@@ -704,10 +719,149 @@ function when(value: string | null) {
   return new Date(value).toLocaleString();
 }
 
+function combine(date: string, time: string) {
+  return new Date(`${date}T${time}`).toISOString();
+}
+
+function statusText(status: string | null, t: (key: string) => string) {
+  if (status === "requested") return t("statusRequested");
+  if (status === "confirmed") return t("statusConfirmed");
+  if (status === "awaiting_agreement") return t("statusAwaiting");
+  if (status === "change_requested") return t("statusChange");
+  if (status === "cancelled") return t("statusCancelled");
+  if (status === "rescheduled") return t("statusRescheduled");
+  return status || "";
+}
+
+function VisitActions({ visit }: { visit: VisitRow }) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const client = useQueryClient();
+  const roles = useAuth((state) => state.user?.roles || []);
+  const isDoctor = roles.includes("doctor");
+  const isGuardian = roles.includes("guardian") && !roles.includes("patient");
+  const [date, setDate] = useState("");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [reason, setReason] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
+  const open = visit.status !== "cancelled";
+  const waitingForMe = visit.status === "awaiting_agreement" && (isGuardian ? !visit.guardian_accepted : !visit.patient_accepted);
+  const canConfirm = isDoctor
+    ? visit.status === "requested" || visit.status === "change_requested" || visit.status === "rescheduled"
+    : waitingForMe;
+  async function refresh() {
+    await client.invalidateQueries({ queryKey: ["visits"] });
+    await client.invalidateQueries({ queryKey: ["open-slots"] });
+    await client.invalidateQueries({ queryKey: ["my-slots"] });
+  }
+  return (
+    <div className="mt-3 grid gap-3">
+      {canConfirm ? (
+        <Button
+          type="button"
+          onClick={async () => {
+            try {
+              await api(`/api/v1/appointments/${visit.appointment_id}/confirm`, { method: "POST" });
+              toast(t("saved"));
+              await refresh();
+            } catch (error) {
+              toast(error instanceof Error ? error.message : t("loading"), "bad");
+            }
+          }}
+        >
+          {isDoctor ? t("confirmAppointment") : t("agreeTime")}
+        </Button>
+      ) : null}
+      {open ? (
+        <>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label={t("appointmentDate")} hint={t("appointmentDateHint")}>
+              <input className={inputClass} type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+            </Field>
+            <Field label={t("appointmentStart")} hint={t("appointmentStartHint")}>
+              <input className={inputClass} type="time" value={start} onChange={(event) => setStart(event.target.value)} />
+            </Field>
+            <Field label={t("appointmentEnd")} hint={t("appointmentEndHint")}>
+              <input className={inputClass} type="time" value={end} onChange={(event) => setEnd(event.target.value)} />
+            </Field>
+          </div>
+          <Field label={t("changeReason")} hint={t("changeReasonHint")}>
+            <input className={inputClass} value={reason} onChange={(event) => setReason(event.target.value)} />
+          </Field>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={async () => {
+              if (!date || !start || !end || reason.trim().length < 2) {
+                toast(t("fillTimeFields"), "bad");
+                return;
+              }
+              try {
+                await api(`/api/v1/appointments/${visit.appointment_id}/adjust`, {
+                  method: "POST",
+                  body: JSON.stringify({ start: combine(date, start), end: combine(date, end), reason }),
+                });
+                toast(t("saved"));
+                await refresh();
+              } catch (error) {
+                toast(error instanceof Error ? error.message : t("loading"), "bad");
+              }
+            }}
+          >
+            {t("adjustTime")}
+          </Button>
+          <Field label={t("cancelReason")} hint={t("cancelReasonHint")}>
+            <input className={inputClass} value={cancelReason} onChange={(event) => setCancelReason(event.target.value)} />
+          </Field>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={async () => {
+              if (cancelReason.trim().length < 2) {
+                toast(t("cancelReasonHint"), "bad");
+                return;
+              }
+              try {
+                await api(`/api/v1/appointments/${visit.appointment_id}/cancel`, { method: "POST", body: JSON.stringify({ reason: cancelReason }) });
+                toast(t("saved"));
+                await refresh();
+              } catch (error) {
+                toast(error instanceof Error ? error.message : t("loading"), "bad");
+              }
+            }}
+          >
+            {t("cancelAppointment")}
+          </Button>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function VisitCard({ visit }: { visit: VisitRow }) {
+  const { t } = useTranslation();
+  return (
+    <Card>
+      <p className="font-semibold">{visit.patient_name} · {visit.doctor_name}</p>
+      <p className="mt-1 text-sm text-mist">{t("currentTime")}: {when(visit.start)} — {when(visit.end)}</p>
+      <p className="mt-1 text-sm">{statusText(visit.status, t)}</p>
+      <p className="mt-2">{visit.reason}</p>
+      {visit.proposed_start ? (
+        <p className="mt-2 text-sm">{t("proposedTime")}: {when(visit.proposed_start)} — {when(visit.proposed_end)} · {visit.change_reason}</p>
+      ) : null}
+      {visit.status === "cancelled" ? <p className="mt-2 text-sm">{visit.cancel_reason}</p> : null}
+      <VisitActions visit={visit} />
+    </Card>
+  );
+}
+
 export function AppointmentsPage() {
   const { t } = useTranslation();
   const toast = useToast();
   const client = useQueryClient();
+  const roles = useAuth((state) => state.user?.roles || []);
+  const isGuardian = roles.includes("guardian") && !roles.includes("patient");
   const episodes = useQuery({ queryKey: ["episodes"], queryFn: () => api<EpisodeRow[]>("/api/v1/records/episodes") });
   const visits = useQuery({ queryKey: ["visits"], queryFn: () => api<VisitRow[]>("/api/v1/appointments") });
   const [episodeId, setEpisodeId] = useState("");
@@ -720,9 +874,9 @@ export function AppointmentsPage() {
   const supervised = (episodes.data || []).filter((row) => row.doctor_name);
   return (
     <div>
-      <PageTitle kicker={t("appointments")} title={t("appointments")} body={t("appointmentsBody")} />
+      <PageTitle kicker={t("appointments")} title={t("appointments")} body={isGuardian ? t("guardianAppointmentsBody") : t("appointmentsBody")} />
       <Card>
-        <Field label={t("myCases")}>
+        <Field label={t("myCases")} hint={t("caseHint")}>
           <select className={inputClass} value={episodeId} onChange={(event) => setEpisodeId(event.target.value)}>
             <option value="">{t("pickCase")}</option>
             {supervised.map((row) => (
@@ -731,44 +885,47 @@ export function AppointmentsPage() {
           </select>
         </Field>
         <div className="mt-4">
-          <Field label={t("visitReason")}><input className={inputClass} value={reason} onChange={(event) => setReason(event.target.value)} /></Field>
+          <Field label={t("visitReason")} hint={t("visitReasonHint")}>
+            <input className={inputClass} value={reason} onChange={(event) => setReason(event.target.value)} />
+          </Field>
         </div>
         <div className="mt-4 grid gap-2">
           {(slots.data || []).map((slot) => (
-            <div key={slot.slot_id} className="flex flex-col gap-2 rounded-2xl bg-sand px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
-              <p>{when(slot.start)} — {when(slot.end)}</p>
-              <Button
-                type="button"
-                disabled={reason.trim().length < 2}
-                onClick={async () => {
-                  try {
-                    await api("/api/v1/appointments", { method: "POST", body: JSON.stringify({ episode_id: episodeId, slot_id: slot.slot_id, reason }) });
-                    toast(t("saved"));
-                    setReason("");
-                    await client.invalidateQueries({ queryKey: ["open-slots", episodeId] });
-                    await client.invalidateQueries({ queryKey: ["visits"] });
-                  } catch (error) {
-                    toast(error instanceof Error ? error.message : t("loading"), "bad");
-                  }
-                }}
-              >
-                {t("book")}
-              </Button>
+            <div
+              key={slot.slot_id}
+              className={`flex flex-col gap-2 rounded-2xl px-3 py-3 sm:flex-row sm:items-center sm:justify-between ${slot.status === "unavailable" ? "bg-red-100 text-red-900" : "bg-sand"}`}
+            >
+              <div>
+                <p>{when(slot.start)} — {when(slot.end)}</p>
+                <p className="text-sm">{slot.status === "unavailable" ? t("timeUnavailable") : slot.status === "held" ? t("timeHeld") : t("timeOpen")}</p>
+              </div>
+              {slot.bookable ? (
+                <Button
+                  type="button"
+                  disabled={reason.trim().length < 2}
+                  onClick={async () => {
+                    try {
+                      await api("/api/v1/appointments", { method: "POST", body: JSON.stringify({ episode_id: episodeId, slot_id: slot.slot_id, reason }) });
+                      toast(t("saved"));
+                      setReason("");
+                      await client.invalidateQueries({ queryKey: ["open-slots", episodeId] });
+                      await client.invalidateQueries({ queryKey: ["visits"] });
+                    } catch (error) {
+                      toast(error instanceof Error ? error.message : t("loading"), "bad");
+                    }
+                  }}
+                >
+                  {t("book")}
+                </Button>
+              ) : null}
             </div>
           ))}
           {episodeId && !slots.isLoading && (slots.data || []).length === 0 ? <p className="text-sm text-mist">{t("noSlots")}</p> : null}
         </div>
-        <p className="mt-4 text-sm text-mist">{t("guardianLater")}</p>
       </Card>
       <div className="mt-4 grid gap-3">
-        <p className="font-bold">{t("myAppointments")}</p>
-        {(visits.data || []).map((visit) => (
-          <Card key={visit.appointment_id}>
-            <p className="font-semibold">{when(visit.start)}</p>
-            <p className="text-sm text-mist">{visit.doctor_name} · {visit.status}</p>
-            <p className="mt-2">{visit.reason}</p>
-          </Card>
-        ))}
+        <p className="font-bold">{isGuardian ? t("supervisedAppointments") : t("myAppointments")}</p>
+        {(visits.data || []).map((visit) => <VisitCard key={visit.appointment_id} visit={visit} />)}
       </div>
     </div>
   );
@@ -780,95 +937,44 @@ export function DoctorSchedulePage() {
   const client = useQueryClient();
   const visits = useQuery({ queryKey: ["visits"], queryFn: () => api<VisitRow[]>("/api/v1/appointments") });
   const slots = useQuery({ queryKey: ["my-slots"], queryFn: () => api<SlotRow[]>("/api/v1/appointments/slots") });
-  const [move, setMove] = useState<Record<string, { start: string; end: string; reason: string }>>({});
   return (
     <div>
       <PageTitle kicker={t("appointments")} title={t("appointments")} body={t("scheduleBody")} />
       <Card>
         <form
-          className="grid gap-3 sm:grid-cols-2"
+          className="grid gap-3 sm:grid-cols-3"
           onSubmit={async (event) => {
             event.preventDefault();
-            const form = new FormData(event.currentTarget);
-            const start = new Date(String(form.get("start"))).toISOString();
-            const end = new Date(String(form.get("end"))).toISOString();
+            const form = event.currentTarget;
+            const data = new FormData(form);
+            const date = String(data.get("date") || "");
+            const start = String(data.get("start") || "");
+            const end = String(data.get("end") || "");
             try {
-              await api("/api/v1/appointments/slots", { method: "POST", body: JSON.stringify({ start, end }) });
+              await api("/api/v1/appointments/slots", { method: "POST", body: JSON.stringify({ start: combine(date, start), end: combine(date, end) }) });
               toast(t("saved"));
-              event.currentTarget.reset();
+              form.reset();
               await client.invalidateQueries({ queryKey: ["my-slots"] });
             } catch (error) {
               toast(error instanceof Error ? error.message : t("loading"), "bad");
             }
           }}
         >
-          <Field label={t("publishTime")}><input className={inputClass} name="start" type="datetime-local" required /></Field>
-          <Field label={t("adjustTime")}><input className={inputClass} name="end" type="datetime-local" required /></Field>
+          <Field label={t("appointmentDate")} hint={t("appointmentDateHint")}><input className={inputClass} name="date" type="date" required /></Field>
+          <Field label={t("appointmentStart")} hint={t("appointmentStartHint")}><input className={inputClass} name="start" type="time" required /></Field>
+          <Field label={t("appointmentEnd")} hint={t("appointmentEndHint")}><input className={inputClass} name="end" type="time" required /></Field>
           <Button type="submit">{t("publishTime")}</Button>
         </form>
         <div className="mt-4 grid gap-2">
           {(slots.data || []).map((slot) => (
-            <p key={slot.slot_id} className="text-sm">{when(slot.start)} — {when(slot.end)} · {slot.status}</p>
+            <p key={slot.slot_id} className="rounded-2xl bg-sand px-3 py-2 text-sm">
+              {when(slot.start)} — {when(slot.end)} · {slot.status === "booked" ? t("timeBooked") : t("timeOpen")}
+            </p>
           ))}
         </div>
       </Card>
       <div className="mt-4 grid gap-3">
-        {(visits.data || []).map((visit) => (
-          <Card key={visit.appointment_id}>
-            <p className="font-semibold">{visit.patient_name}</p>
-            <p className="text-sm text-mist">{when(visit.start)} · {visit.status}</p>
-            <p className="mt-2">{visit.reason}</p>
-            {visit.status === "requested" || visit.status === "confirmed" || visit.status === "rescheduled" ? (
-              <div className="mt-3 grid gap-2">
-                {visit.status === "requested" ? (
-                  <Button
-                    type="button"
-                    onClick={async () => {
-                      await api(`/api/v1/appointments/${visit.appointment_id}/confirm`, { method: "POST" });
-                      toast(t("saved"));
-                      await client.invalidateQueries({ queryKey: ["visits"] });
-                    }}
-                  >
-                    {t("confirmAppointment")}
-                  </Button>
-                ) : null}
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <input className={inputClass} type="datetime-local" value={move[visit.appointment_id]?.start || ""} onChange={(event) => setMove((current) => ({ ...current, [visit.appointment_id]: { ...current[visit.appointment_id], start: event.target.value, end: current[visit.appointment_id]?.end || "", reason: current[visit.appointment_id]?.reason || "" } }))} />
-                  <input className={inputClass} type="datetime-local" value={move[visit.appointment_id]?.end || ""} onChange={(event) => setMove((current) => ({ ...current, [visit.appointment_id]: { ...current[visit.appointment_id], end: event.target.value, start: current[visit.appointment_id]?.start || "", reason: current[visit.appointment_id]?.reason || "" } }))} />
-                  <input className={inputClass} placeholder={t("reason")} value={move[visit.appointment_id]?.reason || ""} onChange={(event) => setMove((current) => ({ ...current, [visit.appointment_id]: { ...current[visit.appointment_id], reason: event.target.value, start: current[visit.appointment_id]?.start || "", end: current[visit.appointment_id]?.end || "" } }))} />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    onClick={async () => {
-                      const draft = move[visit.appointment_id];
-                      if (!draft?.start || !draft.end || draft.reason.trim().length < 2) {
-                        toast(t("reason"), "bad");
-                        return;
-                      }
-                      try {
-                        await api(`/api/v1/appointments/${visit.appointment_id}/adjust`, {
-                          method: "POST",
-                          body: JSON.stringify({
-                            start: new Date(draft.start).toISOString(),
-                            end: new Date(draft.end).toISOString(),
-                            reason: draft.reason,
-                          }),
-                        });
-                        toast(t("saved"));
-                        await client.invalidateQueries({ queryKey: ["visits"] });
-                        await client.invalidateQueries({ queryKey: ["my-slots"] });
-                      } catch (error) {
-                        toast(error instanceof Error ? error.message : t("loading"), "bad");
-                      }
-                    }}
-                  >
-                    {t("adjustTime")}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-          </Card>
-        ))}
+        {(visits.data || []).map((visit) => <VisitCard key={visit.appointment_id} visit={visit} />)}
       </div>
     </div>
   );

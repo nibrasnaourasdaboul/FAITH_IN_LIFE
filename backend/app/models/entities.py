@@ -722,6 +722,12 @@ class Appointment(Base):
     status: Mapped[str | None] = mapped_column(String(255), nullable=True)
     cancel_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    proposed_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    proposed_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    change_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    patient_accepted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    guardian_accepted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reminder_sent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
 class AppointmentStatusHistory(Base):

@@ -64,15 +64,18 @@ export function Button({
 export function Field({
   label,
   error,
+  hint,
   children,
 }: {
   label: string;
   error?: string;
+  hint?: string;
   children: ReactNode;
 }) {
   return (
     <label className="block text-start">
       <span className="mb-2 block text-sm font-semibold text-ink">{label}</span>
+      {hint ? <span className="mb-2 block text-sm leading-6 text-mist">{hint}</span> : null}
       {children}
       {error ? <span className="mt-1 block text-sm text-red-700">{error}</span> : null}
     </label>

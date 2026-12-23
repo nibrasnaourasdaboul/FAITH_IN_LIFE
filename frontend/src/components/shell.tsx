@@ -1,9 +1,15 @@
-import { ArrowRight, Heart, Menu, X } from "lucide-react";
+import { ArrowRight, Bell, Heart, Menu, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { NavLink, Link, useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
 import { homeFor, useAuth, type AuthUser } from "@/store/auth";
+
+type NoticeItem = {
+  notification_id: string;
+  title: string | null;
+  read_flag: boolean;
+};
 
 // يعرض شعار المنصة.
 export function Logo({ light = false }: { light?: boolean }) {
@@ -129,13 +135,37 @@ export function AppShell({
   const refreshToken = useAuth((state) => state.refreshToken);
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-  const [notices, setNotices] = useState<{ notification_id: string; title: string | null; read_flag: boolean }[]>([]);
+  const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const [activeAlert, setActiveAlert] = useState<NoticeItem | null>(null);
+  const [shownIds, setShownIds] = useState<Set<string>>(new Set());
+
   useEffect(() => {
     if (!user) return;
-    api<{ notification_id: string; title: string | null; read_flag: boolean }[]>("/api/v1/users/me/notifications")
+    api<NoticeItem[]>("/api/v1/users/me/notifications")
       .then(setNotices)
       .catch(() => setNotices([]));
   }, [user]);
+
+  // عرض كل تنبيه غير مقروء كـ Alert في أعلى الشاشة لمدة 5 ثوانٍ ثم إخفاؤه.
+  useEffect(() => {
+    if (activeAlert) return;
+    const nextUnread = notices.find(
+      (note) => !note.read_flag && !shownIds.has(note.notification_id)
+    );
+    if (!nextUnread) return;
+
+    setActiveAlert(nextUnread);
+    setShownIds((prev) => new Set(prev).add(nextUnread.notification_id));
+  }, [notices, activeAlert, shownIds]);
+
+  useEffect(() => {
+    if (!activeAlert) return;
+    const timer = window.setTimeout(() => {
+      setActiveAlert(null);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [activeAlert]);
+
   useEffect(() => {
     if (!user) return;
     let stopped = false;
@@ -150,8 +180,23 @@ export function AppShell({
       void api("/api/v1/chat/presence/leave", { method: "POST" }).catch(() => undefined);
     };
   }, [user]);
+
   const locale = i18n.language.startsWith("en") ? "en" : "ar";
   const dateLabel = new Intl.DateTimeFormat(locale, { weekday: "long", day: "numeric", month: "long" }).format(new Date());
+
+  // يعلّم التنبيه كمقروء ويخفي الـ Alert.
+  async function markNoticeRead(note: NoticeItem) {
+    setActiveAlert(null);
+    if (note.read_flag) return;
+    try {
+      await api(`/api/v1/users/me/notifications/${note.notification_id}/read`, { method: "POST" });
+      setNotices((rows) =>
+        rows.map((row) => (row.notification_id === note.notification_id ? { ...row, read_flag: true } : row))
+      );
+    } catch {
+      /* ignore read failure */
+    }
+  }
 
   // ينهي الجلسة ويعيد المستخدم إلى صفحة الدخول.
   async function signOut() {
@@ -204,6 +249,38 @@ export function AppShell({
 
   return (
     <div className="min-h-screen bg-cream lg:grid lg:grid-cols-[280px_1fr]">
+      {/* Alert عائم في أعلى الشاشة يختفي تلقائياً */}
+      {activeAlert ? (
+        <div className="fixed inset-x-0 top-4 z-50 flex justify-center px-4 pointer-events-none">
+          <div
+            role="alert"
+            onClick={() => void markNoticeRead(activeAlert)}
+            className="pointer-events-auto flex w-full max-w-lg cursor-pointer items-center justify-between gap-3 rounded-2xl border border-line bg-white px-4 py-3 text-start shadow-card transition hover:bg-sand"
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-teal/10 text-teal">
+                <Bell size={18} />
+              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-teal">{t("notices")}</p>
+                <p className="truncate text-sm font-semibold text-ink">{activeAlert.title}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setActiveAlert(null);
+              }}
+              aria-label="close"
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-mist hover:bg-sand hover:text-ink"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       <aside className="hidden bg-teal-dark lg:block">{sidebar}</aside>
       <div className="min-w-0">
         <div className="flex items-center justify-between px-4 py-4 lg:hidden">
@@ -223,25 +300,6 @@ export function AppShell({
           </div>
         ) : null}
         <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
-          {notices.some((note) => !note.read_flag) ? (
-            <div className="mb-4 rounded-card bg-white p-4 text-start shadow-card">
-              <p className="font-extrabold">{t("notices")}</p>
-              <div className="mt-2 space-y-2">
-                {notices.filter((note) => !note.read_flag).map((note) => (
-                  <button
-                    key={note.notification_id}
-                    className="block w-full text-start text-sm"
-                    onClick={async () => {
-                      await api(`/api/v1/users/me/notifications/${note.notification_id}/read`, { method: "POST" });
-                      setNotices((rows) => rows.map((row) => (row.notification_id === note.notification_id ? { ...row, read_flag: true } : row)));
-                    }}
-                  >
-                    {note.title}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
           <div className="mb-6 hidden items-center justify-between lg:flex">
             <p className="text-sm text-mist">{dateLabel}</p>
             <LanguageToggle />

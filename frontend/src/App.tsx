@@ -65,6 +65,7 @@ export function App() {
           <Route path="sessions" element={<ModulePage title="sessions" />} />
           <Route path="exercises" element={<ModulePage title="exercises" />} />
           <Route path="appointments" element={<AppointmentsPage />} />
+          <Route path="alerts" element={<AlertsPage />} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
@@ -72,6 +73,7 @@ export function App() {
           <Route index element={<DoctorHome />} />
           <Route path="patients" element={<DoctorCasesPage />} />
           <Route path="appointments" element={<DoctorSchedulePage />} />
+          <Route path="alerts" element={<AlertsPage />} />
           <Route path="motion" element={<ModulePage title="motion" />} />
           <Route path="community" element={<ModulePage title="community" />} />
           <Route path="knowledge" element={<ModulePage title="knowledge" />} />
@@ -82,6 +84,7 @@ export function App() {
           <Route index element={<GuardianHome />} />
           <Route path="reports" element={<ReportsPage />} />
           <Route path="alerts" element={<AlertsPage />} />
+          <Route path="appointments" element={<AppointmentsPage />} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="session" element={<ModulePage title="watch" />} />
           <Route path="settings" element={<SettingsPage />} />
