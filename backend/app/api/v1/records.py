@@ -131,9 +131,9 @@ async def imaging(
     episode_id: uuid.UUID,
     modality: str = Form(min_length=2, max_length=40),
     body_region: str = Form(min_length=2, max_length=80),
-    analyze: bool = Form(default=False),
+    analyze: bool = Form(default=True),
     file: UploadFile = File(...),
-    user: User = Depends(require_roles("patient")),
+    user: User = Depends(require_roles("patient", "doctor")),
     session: AsyncSession = Depends(get_db),
 ):
     try:

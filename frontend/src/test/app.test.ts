@@ -19,6 +19,8 @@ describe("application labels and routes", () => {
     expect(arabic).toContain('"roleCare": "الوصي"');
     expect(english).toContain('"recordBody"');
     expect(arabic).toContain('"recordBody"');
+    expect(english).toContain('"imagingKeys"');
+    expect(arabic).toContain('"imagingKeys"');
     expect(arabic).toContain("التقرير الذكي متاح بالعربية والإنجليزية");
     expect(english.toLowerCase()).not.toContain("caregiver");
     expect(arabic).not.toContain("ولي الرعاية");

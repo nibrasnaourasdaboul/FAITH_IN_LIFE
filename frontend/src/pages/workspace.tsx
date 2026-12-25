@@ -81,6 +81,7 @@ export function AdminLayout() {
     { to: "/app/admin/licenses", label: t("licenses"), icon: <Shield size={18} /> },
     { to: "/app/admin/policies", label: t("policies"), icon: <Shield size={18} /> },
     { to: "/app/admin/cases", label: t("assignCases"), icon: <Users size={18} /> },
+    { to: "/app/admin/imaging-keys", label: t("imagingKeys"), icon: <Shield size={18} /> },
   ];
   return <AppShell items={items} settingsTo="/app/admin/settings"><Outlet /></AppShell>;
 }

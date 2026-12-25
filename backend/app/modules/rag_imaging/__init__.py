@@ -12,6 +12,8 @@ class ClinicalRetrievalService:
 
 
 class ImagingPreviewService:
-    # مكان مخصص لاحقاً لتلخيص دراسة التصوير.
-    def summarize_study(self, study_id: str) -> dict:
-        raise NotImplementedError("Imaging AI is not enabled yet.")
+    # يلخّص دراسة بعد تشغيل الوكيل ودمج دوبوا–براد.
+    async def summarize_study(self, credentials: list[dict], png_bytes: bytes, context: dict) -> dict:
+        from app.modules.rag_imaging.agent import analyze_study
+
+        return await analyze_study(credentials, png_bytes, context)

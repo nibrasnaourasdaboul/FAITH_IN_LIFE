@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Bell, Heart, Menu, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -134,6 +135,7 @@ export function AppShell({
   const clear = useAuth((state) => state.clear);
   const refreshToken = useAuth((state) => state.refreshToken);
   const navigate = useNavigate();
+  const client = useQueryClient();
   const [open, setOpen] = useState(false);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [activeAlert, setActiveAlert] = useState<NoticeItem | null>(null);
@@ -206,6 +208,7 @@ export function AppShell({
       /* local sign-out still proceeds */
     }
     clear();
+    client.clear();
     navigate("/");
   }
 

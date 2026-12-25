@@ -20,7 +20,7 @@ import {
   PatientLayout,
   SettingsPage,
 } from "@/pages/workspace";
-import { AdminCasesPage, AlertsPage, AppointmentsPage, ChatPage, DoctorCasesPage, DoctorSchedulePage, RecordPage, ReportsPage } from "@/pages/clinical";
+import { AdminCasesPage, AdminImagingKeysPage, AlertsPage, AppointmentsPage, ChatPage, DoctorCasesPage, DoctorSchedulePage, RecordPage, ReportsPage } from "@/pages/clinical";
 
 // يستعيد جلسة المستخدم المحفوظة عند فتح التطبيق.
 function Boot() {
@@ -95,6 +95,7 @@ export function App() {
           <Route path="licenses" element={<AdminLicensesPage />} />
           <Route path="policies" element={<AdminPoliciesPage />} />
           <Route path="cases" element={<AdminCasesPage />} />
+          <Route path="imaging-keys" element={<AdminImagingKeysPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
         <Route path="/app" element={<Navigate to="/" replace />} />

@@ -47,7 +47,6 @@ from app.models import (
     User,
     WeeklyCareSummary,
 )
-from app.modules.computer_vision.imaging import review_upload
 from app.modules.expert_system.engine import evaluate_rules
 from app.modules.machine_learning.engine import catalog, propose_diagnosis, rank_doctors
 from app.modules.rag_imaging.retrieve import citations_for
@@ -540,96 +539,9 @@ async def add_imaging(
     data: bytes,
     analyze: bool,
 ) -> dict:
-    episode = await _episode_or_404(session, episode_id)
-    patient = await _patient_for(session, user)
-    if episode.patient_id != patient.patient_id:
-        raise AppError("forbidden", 403, "You can attach images only to your own file.")
-    record = await session.scalar(select(MedicalRecord).where(MedicalRecord.episode_id == episode.episode_id))
-    if record is None:
-        raise AppError("not_found", 404, "The medical file was not found.")
-    checked = review_upload(modality, body_region, content_type, len(data)) if analyze else {
-        "quality_status": "stored",
-        "issues": "",
-        "preliminary_findings_en": "The file was stored. Analysis was not requested.",
-        "preliminary_findings_ar": "حُفظ الملف. لم يُطلب التحليل.",
-        "confidence_level": "not_applicable",
-        "disclaimer_en": "Imaging analysis is optional and was skipped.",
-        "disclaimer_ar": "تحليل الصورة اختياري وتم تخطيه.",
-    }
-    if analyze and checked["quality_status"] == "rejected":
-        raise AppError("file_rejected", 400, "The image was rejected: " + (checked["issues"] or "quality"))
-    uri = storage.save_bytes("imaging", filename or "study", data, content_type or "application/octet-stream")
-    stored = StoredFile(
-        uploader_user_id=user.user_id,
-        mime_type=content_type,
-        storage_uri=uri,
-        checksum=hashlib.sha256(data).hexdigest(),
-        scan_status="not_scanned",
-        uploaded_at=_now(),
-    )
-    session.add(stored)
-    await session.flush()
-    study = ImagingStudy(
-        record_id=record.record_id,
-        modality=modality,
-        body_region=body_region,
-        status="received",
-        captured_at=_now(),
-        uploaded_at=_now(),
-    )
-    session.add(study)
-    await session.flush()
-    series = ImagingSeries(study_id=study.study_id, series_uid=uuid.uuid4().hex, description=body_region, instance_count=1)
-    session.add(series)
-    await session.flush()
-    session.add(
-        ImagingInstance(
-            series_id=series.series_id,
-            file_id=stored.file_id,
-            sop_instance_uid=uuid.uuid4().hex,
-            frame_number=1,
-        )
-    )
-    session.add(
-        ImagingQualityCheck(
-            study_id=study.study_id,
-            quality_status=checked["quality_status"],
-            issues=checked["issues"] or None,
-            checked_at=_now(),
-        )
-    )
-    if analyze:
-        engine, _model = await _engine(session)
-        run = AIRun(
-            ai_engine_id=engine.ai_engine_id,
-            run_type="imaging_intake",
-            status="completed",
-            confidence=None,
-            started_at=_now(),
-            finished_at=_now(),
-        )
-        session.add(run)
-        await session.flush()
-        session.add(
-            ImagingAIAnalysis(
-                study_id=study.study_id,
-                ai_engine_id=engine.ai_engine_id,
-                run_id=run.run_id,
-                preliminary_findings=json.dumps(
-                    {"en": checked["preliminary_findings_en"], "ar": checked["preliminary_findings_ar"]},
-                    ensure_ascii=False,
-                ),
-                confidence_level=checked["confidence_level"],
-                disclaimer=json.dumps(
-                    {"en": checked["disclaimer_en"], "ar": checked["disclaimer_ar"]},
-                    ensure_ascii=False,
-                ),
-                generated_at=_now(),
-            )
-        )
-    record.last_updated_at = _now()
-    await session.flush()
-    return {"study_id": study.study_id, "analysis": checked if analyze else None, "optional": True}
+    from app.services.imaging import add_imaging as store_study
+
+    return await store_study(session, user, episode_id, modality, body_region, filename, content_type, data, analyze)
 
 
 async def list_physicians(session: AsyncSession) -> list[dict]:
@@ -728,6 +640,7 @@ async def episode_detail(session: AsyncSession, user: User, episode_id: uuid.UUI
     history = []
     conditions = []
     imaging = None
+    studies: list[dict] = []
     if record:
         demographics_row = await session.scalar(select(DemographicProfile).where(DemographicProfile.record_id == record.record_id))
         if demographics_row:
@@ -752,20 +665,10 @@ async def episode_detail(session: AsyncSession, user: User, episode_id: uuid.UUI
             {"condition_name": row.condition_name, "severity": row.severity}
             for row in (await session.scalars(select(ChronicCondition).where(ChronicCondition.record_id == record.record_id))).all()
         ]
-        study = await session.scalar(select(ImagingStudy).where(ImagingStudy.record_id == record.record_id))
-        if study:
-            analysis = await session.scalar(select(ImagingAIAnalysis).where(ImagingAIAnalysis.study_id == study.study_id))
-            findings = _bilingual(analysis.preliminary_findings) if analysis else {}
-            disclaimer = _bilingual(analysis.disclaimer) if analysis else {}
-            imaging = {
-                "study_id": str(study.study_id),
-                "modality": study.modality,
-                "body_region": study.body_region,
-                "findings_en": findings.get("en"),
-                "findings_ar": findings.get("ar"),
-                "disclaimer_en": disclaimer.get("en"),
-                "disclaimer_ar": disclaimer.get("ar"),
-            }
+        from app.services.imaging import list_studies
+
+        studies = await list_studies(session, user, episode.episode_id)
+        imaging = studies[0] if studies else None
     approval = None
     if triage and triage.ai_run_id:
         row = await session.scalar(select(AIApproval).where(AIApproval.run_id == triage.ai_run_id))
@@ -784,6 +687,7 @@ async def episode_detail(session: AsyncSession, user: User, episode_id: uuid.UUI
         "urgency": triage.urgency_level if triage else None,
         "specialty": triage.suggested_specialty if triage else None,
         "imaging": imaging,
+        "studies": studies if record else [],
         "approval": approval,
     }
 
@@ -904,33 +808,14 @@ async def review_diagnosis(session: AsyncSession, user: User, episode_id: uuid.U
     assignment.assignment_status = "active"
     await _stamp(session, episode, episode.status or "awaiting_review", "diagnosed", "doctor")
     record = await session.scalar(select(MedicalRecord).where(MedicalRecord.episode_id == episode.episode_id))
-    study = await session.scalar(select(ImagingStudy).where(ImagingStudy.record_id == record.record_id)) if record else None
-    if study:
-        session.add(
-            ClinicalInterpretation(
-                study_id=study.study_id,
-                doctor_id=doctor.doctor_id,
-                findings=data.notes or "Reviewed with the clinical impression.",
-                impression=name,
-                interpreted_at=_now(),
-            )
-        )
+    from app.services.imaging import assert_studies_interpreted, list_studies
+
+    await assert_studies_interpreted(session, record.record_id if record else None)
+    studies = await list_studies(session, user, episode.episode_id) if record else []
     patient = await session.get(PatientProfile, episode.patient_id) if episode.patient_id else None
     patient_user = await session.get(User, patient.user_id) if patient else None
     doctor_user = await session.get(User, doctor.user_id)
-    imaging_block = None
-    if study:
-        analysis = await session.scalar(select(ImagingAIAnalysis).where(ImagingAIAnalysis.study_id == study.study_id))
-        findings = _bilingual(analysis.preliminary_findings) if analysis else {"en": "Image stored.", "ar": "حُفظت الصورة."}
-        disclaimer = _bilingual(analysis.disclaimer) if analysis else {"en": "Physician review is required.", "ar": "مراجعة الطبيب مطلوبة."}
-        imaging_block = {
-            "modality": study.modality,
-            "body_region": study.body_region,
-            "findings_en": findings.get("en"),
-            "findings_ar": findings.get("ar"),
-            "disclaimer_en": disclaimer.get("en"),
-            "disclaimer_ar": disclaimer.get("ar"),
-        }
+    imaging_block = studies[0] if studies else None
     rules = []
     rules_applied = False
     if triage and triage.ai_run_id:
@@ -966,6 +851,7 @@ async def review_diagnosis(session: AsyncSession, user: User, episode_id: uuid.U
         "rules": rules,
         "rules_applied": bool(rules) or rules_applied,
         "imaging": imaging_block,
+        "studies": studies,
         "review": {
             "decision": data.decision,
             "notes": data.notes,
@@ -979,24 +865,32 @@ async def review_diagnosis(session: AsyncSession, user: User, episode_id: uuid.U
     }
     raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     uri = storage.save_bytes("reports", "report.json", raw, "application/json")
-    report = SmartReport(
-        patient_id=episode.patient_id,
-        episode_id=episode.episode_id,
-        target_user_id=patient_user.user_id if patient_user else None,
-        ai_engine_id=triage.ai_engine_id if triage else None,
-        run_id=triage.ai_run_id if triage else None,
-        audience_type="clinical",
-        period_type="episode",
-        period_start=episode.opened_on,
-        period_end=_now().date(),
-        content_uri=uri,
-        generated_at=_now(),
-    )
-    session.add(report)
+    reports = []
+    for audience, target in (
+        ("physician", doctor_user.user_id if doctor_user else None),
+        ("patient", patient_user.user_id if patient_user else None),
+        ("guardian", None),
+    ):
+        report = SmartReport(
+            patient_id=episode.patient_id,
+            episode_id=episode.episode_id,
+            target_user_id=target,
+            ai_engine_id=triage.ai_engine_id if triage else None,
+            run_id=triage.ai_run_id if triage else None,
+            audience_type=audience,
+            period_type="episode",
+            period_start=episode.opened_on,
+            period_end=_now().date(),
+            content_uri=uri,
+            generated_at=_now(),
+        )
+        session.add(report)
+        reports.append(report)
     await session.flush()
+    report = reports[0]
     session.add(
         DetailedClinicalReport(
-            smart_report_id=report.smart_report_id,
+            smart_report_id=reports[0].smart_report_id,
             doctor_id=doctor.doctor_id,
             joints_summary=proposal.get("name_en"),
             errors_summary=data.notes,
@@ -1013,7 +907,7 @@ async def review_diagnosis(session: AsyncSession, user: User, episode_id: uuid.U
         guardian_id = link.guardian_id if link else None
     session.add(
         WeeklyCareSummary(
-            smart_report_id=report.smart_report_id,
+            smart_report_id=reports[2].smart_report_id,
             guardian_id=guardian_id,
             week_start=_now().date(),
             completed_sessions=0,
@@ -1036,7 +930,13 @@ async def review_diagnosis(session: AsyncSession, user: User, episode_id: uuid.U
             "اعتمد الطبيب التشخيص. التقرير متاح بالعربية والإنجليزية.",
             "report_ready",
         )
-    return {"episode_id": episode.episode_id, "report_id": report.smart_report_id, "diagnosis_code": code, "diagnosis_name": name}
+    return {
+        "episode_id": episode.episode_id,
+        "report_id": reports[1].smart_report_id,
+        "reports": {item.audience_type: str(item.smart_report_id) for item in reports},
+        "diagnosis_code": code,
+        "diagnosis_name": name,
+    }
 
 
 async def list_reports(session: AsyncSession, user: User, episode_id: uuid.UUID | None) -> list[dict]:
@@ -1049,7 +949,7 @@ async def list_reports(session: AsyncSession, user: User, episode_id: uuid.UUID 
         if report.episode_id is None:
             continue
         episode = await session.get(CareEpisode, report.episode_id)
-        if episode and await can_read_episode(session, user, episode):
+        if episode and await can_read_episode(session, user, episode) and await _report_visible(session, user, report):
             visible.append(
                 {
                     "report_id": report.smart_report_id,
@@ -1069,9 +969,29 @@ async def render_saved_report(session: AsyncSession, user: User, report_id: uuid
     if episode is None:
         raise AppError("not_found", 404, "The report was not found.")
     await assert_can_read(session, user, episode)
+    if not await _report_visible(session, user, report):
+        raise AppError("forbidden", 403, "This report is written for another reader.")
     payload = json.loads(storage.read_bytes(report.content_uri).decode("utf-8"))
     lang = language if language in {"ar", "en", "both"} else "ar"
-    return render_report(payload, lang)
+    audience = report.audience_type if report.audience_type in {"physician", "patient", "guardian"} else "physician"
+    return render_report(payload, lang, audience)
+
+
+# يحدد أي تقرير يحق للدور الحالي قراءته.
+async def _report_visible(session: AsyncSession, user: User, report: SmartReport) -> bool:
+    roles = await _roles(session, user)
+    audience = report.audience_type or "clinical"
+    if "admin" in roles:
+        return True
+    if audience in {None, "clinical"}:
+        return True
+    if "doctor" in roles:
+        return audience == "physician"
+    if "guardian" in roles and "patient" not in roles:
+        return audience == "guardian"
+    if "patient" in roles:
+        return audience == "patient"
+    return False
 
 
 def _bilingual(raw: str | None) -> dict:

@@ -53,11 +53,56 @@ type EpisodeDetail = EpisodeRow & {
   proposal?: Proposal | null;
   history?: { history_type?: string; description?: string }[];
   conditions?: { condition_name?: string; severity?: string }[];
-  imaging?: { modality?: string; findings_en?: string; findings_ar?: string; disclaimer_en?: string; disclaimer_ar?: string } | null;
+  imaging?: StudyDetail | null;
+  studies?: StudyDetail[];
   approval?: { decision?: string; notes?: string } | null;
 };
 
-type ReportRow = { report_id: string; episode_id: string; generated_at: string | null };
+type AiAnalysis = {
+  impression_en?: string;
+  impression_ar?: string;
+  anatomical_region_en?: string;
+  anatomical_region_ar?: string;
+  image_quality_en?: string;
+  image_quality_ar?: string;
+  findings_en?: string;
+  findings_ar?: string;
+  key_observations_en?: string[];
+  key_observations_ar?: string[];
+  recommendations_en?: string[];
+  recommendations_ar?: string[];
+  patient_impression_en?: string;
+  patient_impression_ar?: string;
+  patient_explanation_en?: string;
+  patient_explanation_ar?: string;
+  patient_observations_en?: string[];
+  patient_observations_ar?: string[];
+  patient_recommendations_en?: string[];
+  patient_recommendations_ar?: string[];
+};
+
+type StudyDetail = {
+  study_id: string;
+  modality?: string;
+  body_region?: string;
+  status?: string | null;
+  preview_path?: string;
+  findings_en?: string | null;
+  findings_ar?: string | null;
+  ai_analysis?: AiAnalysis | null;
+  disclaimer?: { en?: string; ar?: string };
+  analysis_status?: string | null;
+  analysis_reason?: string | null;
+  episode_id?: string;
+  interpreted?: boolean;
+  interpretation?: { findings?: string; impression?: string } | null;
+  explanation_en?: string | null;
+  explanation_ar?: string | null;
+  views?: { original?: string; enhanced?: string; marked?: string | null };
+  downloads?: { original?: string; enhanced?: string; marked?: string | null };
+};
+
+type ReportRow = { report_id: string; episode_id: string; generated_at: string | null; audience_type?: string | null };
 type Notice = { notification_id: string; title: string | null; body: string | null; read_flag: boolean; kind: string | null };
 type Physician = { doctor_id: string; full_name: string | null; specialization: string | null };
 type ChatPerson = {
@@ -241,18 +286,260 @@ function CaseCard({ detail, language, allowImage = false, allowReview = false }:
           <p className="mt-2 text-sm text-mist">{disclaimer}</p>
         </div>
       ) : null}
-      {detail.imaging ? <p className="mt-3 text-sm leading-7">{language.startsWith("en") ? detail.imaging.findings_en : detail.imaging.findings_ar}</p> : <p className="mt-3 text-sm text-mist">{t("imagingOptional")}</p>}
+      {(detail.studies || (detail.imaging ? [detail.imaging] : [])).map((study) => (
+        <StudyPanel key={study.study_id} study={study} language={language} allowReview={allowReview} />
+      ))}
+      {!(detail.studies || []).length && !detail.imaging ? <p className="mt-3 text-sm text-mist">{t("imagingOptional")}</p> : null}
       {allowImage && !detail.doctor_name ? <DoctorPicker episodeId={detail.episode_id} /> : null}
       {allowImage && detail.episode_id ? <ImagingForm episodeId={detail.episode_id} onDone={() => toast(t("saved"))} /> : null}
+      {allowReview && detail.episode_id ? <ImagingForm episodeId={detail.episode_id} onDone={() => toast(t("saved"))} /> : null}
       {allowReview && detail.status !== "diagnosed" ? <ReviewForm episodeId={detail.episode_id} /> : null}
       <ReportLinks episodeId={detail.episode_id} />
     </Card>
   );
 }
 
+// يعرض معاينة الدراسة والتحليل الشعاعي التفصيلي (بلا مؤشرات تقنية) وأزرار تنزيل النسخ الثلاث للطبيب.
+function StudyPanel({ study, language, allowReview }: { study: StudyDetail; language: string; allowReview: boolean }) {
+  const { t } = useTranslation();
+  const token = useAuth((state) => state.accessToken);
+  const toast = useToast();
+  const client = useQueryClient();
+  const [preview, setPreview] = useState<string | null>(null);
+  const [views, setViews] = useState<{ original?: string; enhanced?: string; marked?: string }>({});
+  const [running, setRunning] = useState(false);
+
+  async function downloadVariant(variant: "original" | "enhanced" | "marked") {
+    if (!token) return;
+    const url = study.downloads?.[variant] || `/api/v1/records/studies/${study.study_id}/download?variant=${variant}`;
+    try {
+      const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) {
+        toast(t("previewUnavailable"), "bad");
+        return;
+      }
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      const ext = response.headers.get("Content-Type")?.includes("jpeg") ? "jpg" : "png";
+      const label = variant === "marked" ? "processed" : variant;
+      const filename = match?.[1] || `radiograph-${study.study_id.slice(0, 8)}-${label}.${ext}`;
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    } catch {
+      toast(t("previewUnavailable"), "bad");
+    }
+  }
+
+  useEffect(() => {
+    const paths = allowReview && study.views
+      ? [study.views.original, study.views.enhanced, study.views.marked].filter((path): path is string => Boolean(path))
+      : study.preview_path
+        ? [study.preview_path]
+        : [];
+    if (!paths.length || !token) return;
+    const created: string[] = [];
+    Promise.all(
+      paths.map((path) =>
+        fetch(path, { headers: { Authorization: `Bearer ${token}` } })
+          .then((response) => (response.ok ? response.blob() : null))
+          .then((blob) => {
+            if (!blob || !blob.type.startsWith("image/")) return null;
+            const url = URL.createObjectURL(blob);
+            created.push(url);
+            return url;
+          })
+          .catch(() => null),
+      ),
+    ).then((urls) => {
+      if (allowReview && study.views) {
+        setViews({ original: urls[0] || undefined, enhanced: urls[1] || undefined, marked: study.views.marked ? urls[2] || undefined : undefined });
+      } else {
+        setPreview(urls[0] || null);
+      }
+    });
+    return () => {
+      created.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [allowReview, study.preview_path, study.views?.original, study.views?.enhanced, study.views?.marked, token]);
+
+  const isEn = language.startsWith("en");
+  const ai = study.ai_analysis || null;
+  const aiImpression = allowReview
+    ? (isEn ? ai?.impression_en : ai?.impression_ar || ai?.impression_en)
+    : (isEn ? ai?.patient_impression_en || ai?.impression_en : ai?.patient_impression_ar || ai?.patient_impression_en || ai?.impression_ar || ai?.impression_en);
+  const aiRegion = isEn ? ai?.anatomical_region_en : ai?.anatomical_region_ar || ai?.anatomical_region_en;
+  const aiQuality = isEn ? ai?.image_quality_en : ai?.image_quality_ar || ai?.image_quality_en;
+  const aiFindings = isEn ? ai?.findings_en : ai?.findings_ar || ai?.findings_en;
+  const aiPlain = isEn ? ai?.patient_explanation_en : ai?.patient_explanation_ar || ai?.patient_explanation_en;
+  const aiObservations = allowReview
+    ? ((isEn ? ai?.key_observations_en : ai?.key_observations_ar) || ai?.key_observations_en || [])
+    : ((isEn ? ai?.patient_observations_en : ai?.patient_observations_ar) || ai?.patient_observations_en || (isEn ? ai?.key_observations_en : ai?.key_observations_ar) || []);
+  const aiRecommendations = allowReview
+    ? ((isEn ? ai?.recommendations_en : ai?.recommendations_ar) || ai?.recommendations_en || [])
+    : ((isEn ? ai?.patient_recommendations_en : ai?.patient_recommendations_ar) || ai?.patient_recommendations_en || (isEn ? ai?.recommendations_en : ai?.recommendations_ar) || []);
+  const findings = isEn ? study.findings_en : study.findings_ar;
+  const explanation = isEn ? study.explanation_en : study.explanation_ar;
+
+  return (
+    <div className="mt-4 rounded-2xl bg-sand p-4">
+      <p className="text-sm font-semibold">{study.modality} · {study.body_region}</p>
+      {allowReview && study.views ? (
+        <div className="mt-3 grid gap-3 md:grid-cols-3">
+          <figure className="flex flex-col">
+            {views.original ? <img src={views.original} alt="" className="max-h-72 w-full rounded-2xl object-contain bg-ink" /> : <p className="text-sm text-mist">{t("previewUnavailable")}</p>}
+            <figcaption className="mt-2 text-sm font-semibold">{t("originalImage")}</figcaption>
+            {views.original ? (
+              <Button type="button" variant="ghost" className="mt-2 w-full" onClick={() => void downloadVariant("original")}>
+                {t("downloadOriginal")}
+              </Button>
+            ) : null}
+          </figure>
+          <figure className="flex flex-col">
+            {views.enhanced ? <img src={views.enhanced} alt="" className="max-h-72 w-full rounded-2xl object-contain bg-ink" /> : <p className="text-sm text-mist">{t("previewUnavailable")}</p>}
+            <figcaption className="mt-2 text-sm font-semibold">{t("enhancedImage")}</figcaption>
+            {views.enhanced ? (
+              <Button type="button" variant="ghost" className="mt-2 w-full" onClick={() => void downloadVariant("enhanced")}>
+                {t("downloadEnhanced")}
+              </Button>
+            ) : null}
+          </figure>
+          <figure className="flex flex-col">
+            {views.marked ? <img src={views.marked} alt="" className="max-h-72 w-full rounded-2xl object-contain bg-ink" /> : <p className="text-sm text-mist">{t("markUnavailable")}</p>}
+            <figcaption className="mt-2 text-sm font-semibold">{t("markedImage")}</figcaption>
+            <p className="mt-1 text-xs leading-6 text-mist">{t("markNote")}</p>
+            {views.marked ? (
+              <Button type="button" variant="ghost" className="mt-2 w-full" onClick={() => void downloadVariant("marked")}>
+                {t("downloadMarked")}
+              </Button>
+            ) : null}
+          </figure>
+        </div>
+      ) : preview ? (
+        <img src={preview} alt="" className="mt-3 max-h-72 w-full rounded-2xl object-contain bg-ink" />
+      ) : (
+        <p className="mt-2 text-sm text-mist">{t("previewUnavailable")}</p>
+      )}
+      {allowReview && !study.analysis_status ? <p className="mt-3 text-sm leading-7">{t("analysisMissing")}</p> : null}
+      {allowReview && study.analysis_status && study.analysis_status !== "completed" ? (
+        <p className="mt-3 text-sm leading-7">{t("analysisFailed")} {study.analysis_reason || study.analysis_status}</p>
+      ) : null}
+
+      {aiImpression || aiFindings || aiPlain || aiRegion ? (
+        <div className="mt-4 space-y-2 rounded-2xl bg-white p-4">
+          {aiImpression ? <p className="text-sm leading-7"><strong>{t("radImpression")}:</strong> {aiImpression}</p> : null}
+          {allowReview && aiRegion ? <p className="text-sm leading-7"><strong>{t("visibleAnatomy")}:</strong> {aiRegion}</p> : null}
+          {allowReview && aiQuality ? <p className="text-sm leading-7"><strong>{t("imageQuality")}:</strong> {aiQuality}</p> : null}
+          {!allowReview && aiPlain ? (
+            <div>
+              <p className="text-sm font-semibold text-teal">{t("radReviewPlain")}</p>
+              <p className="mt-1 text-sm leading-7">{aiPlain}</p>
+            </div>
+          ) : null}
+          {aiFindings && (allowReview || !aiPlain) ? (
+            <div>
+              <p className="text-sm font-semibold text-teal">{t("radFindings")}</p>
+              <p className="mt-1 text-sm leading-7">{aiFindings}</p>
+            </div>
+          ) : null}
+          {aiObservations.length > 0 ? (
+            <div>
+              <p className="text-sm font-semibold text-teal">{t("keyObservations")}</p>
+              <ul className="mt-1 list-disc space-y-1 ps-5 text-sm leading-7">
+                {aiObservations.map((obs, idx) => <li key={idx}>{obs}</li>)}
+              </ul>
+            </div>
+          ) : null}
+          {aiRecommendations.length > 0 ? (
+            <div>
+              <p className="text-sm font-semibold text-teal">{t("recommendations")}</p>
+              <ul className="mt-1 list-disc space-y-1 ps-5 text-sm leading-7">
+                {aiRecommendations.map((rec, idx) => <li key={idx}>{rec}</li>)}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      ) : findings ? (
+        <p className="mt-3 text-sm leading-7">{findings}</p>
+      ) : null}
+
+      {allowReview && study.study_id && !study.interpreted ? (
+        <Button
+          type="button"
+          variant="ghost"
+          className="mt-3"
+          disabled={running}
+          onClick={async () => {
+            setRunning(true);
+            try {
+              await api(`/api/v1/records/studies/${study.study_id}/analyze`, { method: "POST" });
+              toast(t("saved"));
+              await client.invalidateQueries({ queryKey: ["episode"] });
+            } catch (error) {
+              toast(error instanceof Error ? error.message : t("loading"), "bad");
+            } finally {
+              setRunning(false);
+            }
+          }}
+        >
+          {running ? t("loading") : t("runAnalysis")}
+        </Button>
+      ) : null}
+      {explanation ? <p className="mt-3 text-sm leading-7">{explanation}</p> : null}
+      {allowReview && study.study_id ? <InterpretationForm studyId={study.study_id} /> : null}
+    </div>
+  );
+}
+
+// يحفظ تفسير الطبيب للصورة ويطلب الشرح المبسط.
+function InterpretationForm({ studyId }: { studyId: string }) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const client = useQueryClient();
+  return (
+    <form
+      className="mt-3 grid gap-2"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        try {
+          await api(`/api/v1/records/studies/${studyId}/interpretation`, {
+            method: "POST",
+            body: JSON.stringify({
+              findings: String(form.get("findings") || ""),
+              impression: String(form.get("impression") || ""),
+              findings_ar: String(form.get("findings_ar") || "") || null,
+              impression_ar: String(form.get("impression_ar") || "") || null,
+            }),
+          });
+          toast(t("saved"));
+          await client.invalidateQueries({ queryKey: ["episode"] });
+        } catch (error) {
+          toast(error instanceof Error ? error.message : t("loading"), "bad");
+        }
+      }}
+    >
+      <p className="text-sm font-semibold">{t("interpretImage")}</p>
+      <textarea className={`${inputClass} min-h-20 py-3`} name="findings" placeholder={t("imageFindings")} required />
+      <input className={inputClass} name="impression" placeholder={t("imageImpression")} required />
+      <textarea className={`${inputClass} min-h-16 py-3`} name="findings_ar" placeholder={t("imageFindingsAr")} />
+      <input className={inputClass} name="impression_ar" placeholder={t("imageImpressionAr")} />
+      <Button type="submit">{t("saveInterpretation")}</Button>
+    </form>
+  );
+}
+
 function ImagingForm({ episodeId, onDone }: { episodeId: string; onDone: () => void }) {
   const { t } = useTranslation();
-  const [analyze, setAnalyze] = useState(false);
+  const toast = useToast();
+  const client = useQueryClient();
+  const [analyze, setAnalyze] = useState(true);
   return (
     <form
       className="mt-4 grid gap-3"
@@ -262,14 +549,20 @@ function ImagingForm({ episodeId, onDone }: { episodeId: string; onDone: () => v
         form.set("analyze", analyze ? "true" : "false");
         form.set("modality", String(form.get("modality") || "xray"));
         form.set("body_region", String(form.get("body_region") || "shoulder"));
-        await api(`/api/v1/records/episodes/${episodeId}/imaging`, { method: "POST", body: form });
-        onDone();
+        try {
+          await api(`/api/v1/records/episodes/${episodeId}/imaging`, { method: "POST", body: form });
+          onDone();
+          await client.invalidateQueries({ queryKey: ["episode", episodeId] });
+          await client.invalidateQueries({ queryKey: ["episode"] });
+        } catch (error) {
+          toast(error instanceof Error ? error.message : t("loading"), "bad");
+        }
       }}
     >
       <p className="text-sm font-semibold">{t("imagingOptional")}</p>
       <input className={inputClass} name="modality" placeholder="xray" defaultValue="xray" />
       <input className={inputClass} name="body_region" placeholder="shoulder" defaultValue="shoulder" />
-      <input className={inputClass} name="file" type="file" accept="image/png,image/jpeg,image/webp,application/pdf" required />
+      <input className={inputClass} name="file" type="file" accept="image/png,image/jpeg,image/webp,application/pdf,application/dicom,.dcm" required />
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={analyze} onChange={(event) => setAnalyze(event.target.checked)} />
         {t("analyzeImage")}
@@ -356,8 +649,8 @@ function ReportLinks({ episodeId }: { episodeId: string }) {
     <div className="mt-4 grid gap-2">
       {(reports.data || []).map((report) => (
         <div key={report.report_id} className="flex flex-wrap gap-2">
-          <Button type="button" variant="ghost" onClick={() => open(report.report_id, "ar", false)}>{t("reportAr")}</Button>
-          <Button type="button" variant="ghost" onClick={() => open(report.report_id, "en", false)}>{t("reportEn")}</Button>
+          <Button type="button" variant="ghost" onClick={() => open(report.report_id, "ar", false)}>{t("reportAr")} · {report.audience_type || ""}</Button>
+          <Button type="button" variant="ghost" onClick={() => open(report.report_id, "en", false)}>{t("reportEn")} · {report.audience_type || ""}</Button>
           <Button type="button" onClick={() => open(report.report_id, "ar", true)}>{t("downloadReport")}</Button>
           <Button type="button" variant="ghost" disabled title={t("shareLater")}>{t("shareCommunity")}</Button>
         </div>
@@ -392,7 +685,7 @@ function DoctorPicker({ episodeId }: { episodeId: string }) {
         <div key={doctor.doctor_id} className="flex flex-col gap-2 rounded-2xl bg-sand px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="font-semibold">{doctor.doctor_name}</p>
-            <p className="text-sm text-mist">{doctor.specialization} · {doctor.match_score}</p>
+            <p className="text-sm text-mist">{doctor.specialization}</p>
             {doctor.suggested ? <p className="text-sm font-semibold text-teal">{t("suggestedDoctor")}</p> : null}
           </div>
           <Button
@@ -646,6 +939,97 @@ export function ChatPage() {
             <Button type="submit">{t("send")}</Button>
           </form>
         </Card>
+      </div>
+    </div>
+  );
+}
+
+type ImagingKey = {
+  credential_id: string;
+  provider: string;
+  display_name: string;
+  model_name: string;
+  api_key_mask: string;
+  is_enabled: boolean;
+  verification_status: string;
+  last_error: string | null;
+};
+
+// يدير مفاتيح واجهات تحليل الصور ويتحقق من عمل كل مفتاح.
+export function AdminImagingKeysPage() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const client = useQueryClient();
+  const keys = useQuery({ queryKey: ["imaging-keys"], queryFn: () => api<ImagingKey[]>("/api/v1/admin/imaging-keys") });
+  // ينفّذ زر التحقق أو التفعيل أو الحذف ويعرض الخطأ إن فشل الطلب.
+  async function runKeyAction(action: () => Promise<unknown>) {
+    try {
+      await action();
+      toast(t("saved"));
+      await client.invalidateQueries({ queryKey: ["imaging-keys"] });
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t("loading"), "bad");
+    }
+  }
+  return (
+    <div>
+      <PageTitle kicker={t("adminArea")} title={t("imagingKeys")} body={t("imagingKeysBody")} />
+      <Card>
+        <form
+          className="grid gap-3"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const formElement = event.currentTarget;
+            const form = new FormData(formElement);
+            try {
+              await api("/api/v1/admin/imaging-keys", {
+                method: "POST",
+                body: JSON.stringify({
+                  provider: String(form.get("provider") || "openai"),
+                  api_key: String(form.get("api_key") || ""),
+                  display_name: String(form.get("display_name") || "") || null,
+                  model_name: String(form.get("model_name") || "") || null,
+                  base_url: String(form.get("base_url") || "") || null,
+                }),
+              });
+              toast(t("saved"));
+              formElement.reset();
+              await client.invalidateQueries({ queryKey: ["imaging-keys"] });
+            } catch (error) {
+              toast(error instanceof Error ? error.message : t("loading"), "bad");
+            }
+          }}
+        >
+          <Field label={t("provider")}>
+            <select className={inputClass} name="provider" defaultValue="openai">
+              <option value="openai">OpenAI</option>
+              <option value="gemini">Gemini</option>
+              <option value="groq">Groq</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="openai_compatible">OpenAI compatible</option>
+            </select>
+          </Field>
+          <Field label={t("displayName")}><input className={inputClass} name="display_name" /></Field>
+          <Field label={t("modelName")}><input className={inputClass} name="model_name" /></Field>
+          <Field label={t("baseUrl")}><input className={inputClass} name="base_url" /></Field>
+          <Field label={t("apiKey")}><input className={inputClass} name="api_key" type="password" required minLength={8} /></Field>
+          <Button type="submit">{t("addAndVerify")}</Button>
+        </form>
+      </Card>
+      <div className="mt-4 grid gap-3">
+        {(keys.data || []).map((row) => (
+          <Card key={row.credential_id}>
+            <p className="font-extrabold">{row.display_name}</p>
+            <p className="text-sm text-mist">{row.provider} · {row.model_name} · {row.api_key_mask}</p>
+            <p className="text-sm">{row.verification_status} · {row.is_enabled ? t("enabled") : t("disabled")}</p>
+            {row.last_error ? <p className="text-sm text-mist">{row.last_error}</p> : null}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button type="button" variant="ghost" onClick={() => runKeyAction(async () => api(`/api/v1/admin/imaging-keys/${row.credential_id}/verify`, { method: "POST" }))}>{t("verifyKey")}</Button>
+              <Button type="button" variant="ghost" onClick={() => runKeyAction(async () => api(`/api/v1/admin/imaging-keys/${row.credential_id}/enabled`, { method: "POST", body: JSON.stringify({ enabled: !row.is_enabled }) }))}>{row.is_enabled ? t("disable") : t("enable")}</Button>
+              <Button type="button" variant="ghost" onClick={() => runKeyAction(async () => api(`/api/v1/admin/imaging-keys/${row.credential_id}`, { method: "DELETE" }))}>{t("removeKey")}</Button>
+            </div>
+          </Card>
+        ))}
       </div>
     </div>
   );

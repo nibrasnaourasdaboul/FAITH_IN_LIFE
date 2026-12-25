@@ -50,11 +50,21 @@ def test_matching_prefers_the_shoulder_physician():
 
 
 def test_imaging_check_does_not_invent_a_finding():
-    result = review_upload("xray", "shoulder", "image/png", 4096)
+    import io
+
+    from PIL import Image
+
+    image = Image.new("L", (256, 256))
+    pixels = image.load()
+    for y in range(256):
+        for x in range(256):
+            pixels[x, y] = (x * 17 + y * 31 + x * y) % 256
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    result = review_upload("xray", "shoulder", "image/png", buffer.getvalue())
     assert result["quality_status"] == "acceptable"
-    assert "No fracture" in result["preliminary_findings_en"]
-    assert "لم يُستنتج كسر" in result["preliminary_findings_ar"]
-    rejected = review_upload("xray", "shoulder", "image/png", 10)
+    assert "Pixel diagnosis was not generated" in result["preliminary_findings_en"]
+    rejected = review_upload("xray", "shoulder", "image/png", b"short")
     assert rejected["quality_status"] == "rejected"
 
 
@@ -89,12 +99,12 @@ def test_arabic_report_is_right_to_left_and_readable():
     arabic = render_report(payload, "ar")
     english = render_report(payload, "en")
     assert 'lang="ar"' in arabic and 'dir="rtl"' in arabic
-    assert "التقرير الطبي الذكي" in arabic
+    assert "التقرير الطبي المتكامل" in arabic
     assert "سلمى أحمد" in arabic
     assert "\ufffd" not in arabic
     assert "Ø" not in arabic and "Ã" not in arabic
     assert arabic.encode("utf-8").decode("utf-8") == arabic
     assert 'dir="ltr"' in english
-    assert "Intelligent medical report" in english
-    assert "Radiographic imaging" in english
-    assert "optional" in english.lower()
+    assert "Integrated Medical Report" in english
+    assert "Radiographic Analysis" in english
+    assert "no scan or x-ray was attached to this case" in english.lower()

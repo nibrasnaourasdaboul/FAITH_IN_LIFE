@@ -78,15 +78,15 @@ def test_record_to_signed_report_and_chat(client, monkeypatch):
     arabic = client.get(f"/api/v1/reports/{report_id}?lang=ar", headers=_auth(token))
     english = client.get(f"/api/v1/reports/{report_id}?lang=en", headers=_auth(token))
     assert arabic.status_code == 200
-    assert "التقرير الطبي الذكي" in arabic.text
+    assert "تقريرك الصحي بلغة سهلة وواضحة" in arabic.text or "التقرير الطبي المتكامل" in arabic.text
     assert "\ufffd" not in arabic.text
     assert "Ø" not in arabic.text
     assert 'dir="rtl"' in arabic.text
-    assert "Intelligent medical report" in english.text
+    assert "Your Health Report in Simple Language" in english.text or "Integrated Medical Report" in english.text
     downloaded = client.get(f"/api/v1/reports/{report_id}/download?lang=ar", headers=_auth(token))
     assert downloaded.status_code == 200
     assert "attachment" in downloaded.headers["content-disposition"]
-    assert "التقرير الطبي الذكي" in downloaded.text
+    assert "تقريرك الصحي بلغة سهلة وواضحة" in downloaded.text or "التقرير الطبي المتكامل" in downloaded.text
     blocked = client.post(f"/api/v1/reports/{report_id}/community", headers=_auth(token))
     assert blocked.status_code == 403
     assert blocked.json()["detail"]["code"] == "not_enabled"

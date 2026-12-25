@@ -6,4 +6,4 @@
 # scikit-learn
 # langchain
 # ollama
-# pydicom
+# pydicom is now required by the imaging agent and listed in requirements.txt.

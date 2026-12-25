@@ -478,7 +478,7 @@ class ImagingQualityCheck(Base):
     quality_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4, nullable=False, index=True)
     study_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("imaging_studies.study_id", ondelete="CASCADE"), unique=True, nullable=True, index=True)
     quality_status: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    issues: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    issues: Mapped[str | None] = mapped_column(Text, nullable=True)
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
